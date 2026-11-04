@@ -23,12 +23,13 @@ class AndroidOperationalSafetyTest {
     }
 
     @Test fun mainAppKeepsLoginReadOnlyLookupAndHistoricInventoryResultRecovery() {
-        for (path in listOf("/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/recovery",
+        for (path in listOf("/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/password-reset",
             "/api/v1/auth/change-password", "/api/v1/products/scan", "/api/v1/inventory/counts/result"))
             assertTrue(path, backendNativeRequestAllowed(path, HttpMethod.Post, false))
         assertTrue(backendNativeRequestAllowed("/api/v1/auth/me", HttpMethod.Get, false))
         assertTrue(backendNativeRequestAllowed("/api/v1/inventory/dashboard", HttpMethod.Get, false))
         assertFalse(backendNativeRequestAllowed("/api/v1/auth/login/other", HttpMethod.Post, false))
+        assertFalse(backendNativeRequestAllowed("/api/v1/auth/recovery", HttpMethod.Post, false))
     }
 
     @Test fun defaultDashboardHidesSalesAndCashierWithoutChangingServerPermissions() {

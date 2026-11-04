@@ -46,6 +46,7 @@ class BackendWorkflowTest {
     }
     private class AuthRemote : BackendAuthRemoteDataSource {
         var logins = 0; var gate: CompletableDeferred<Unit>? = null
+        override suspend fun resetPassword(email: String, code: String, next: String) = Unit
         override suspend fun login(email: String, password: String): BackendLogin { logins++; gate?.await(); return BackendLogin("t".repeat(43), 3600) }
         override suspend fun context(token: String, expectedUserId: Long?): BackendAccessContext {
             val store = SessionStore(); activeBackend(store); return requireNotNull(store.backend.value.context)
@@ -73,12 +74,12 @@ class BackendWorkflowTest {
     @Test fun recoveryUsesOnlyOfficialAnonymousEndpoint() = runTest(main.testDispatcher) {
         var count = 0
         val transport = object : BackendApiTransport {
-            override suspend fun recovery(body: String): BackendApiResponse { count++; assertTrue(body.contains("demo@example.invalid")); return BackendApiResponse(202, "{\"accepted\":true}") }
+            override suspend fun passwordReset(body: String): BackendApiResponse { count++; assertTrue(body.contains("demo@example.invalid")); return BackendApiResponse(200, "{\"schema_version\":1,\"password_changed\":true,\"sessions_revoked\":true}") }
             override suspend fun post(path: String, token: String, headers: Map<String, String>, body: String): BackendApiResponse = error("not used")
         }
-        val store = SessionStore(); val vm = BackendAuthViewModel(Provider { BackendAuthRepository(AuthRemote(), store) }, Provider { transport }, store)
-        vm.onEmailChanged("demo@example.invalid"); vm.sendPasswordReset(); vm.sendPasswordReset(); testScheduler.runCurrent()
-        assertEquals(1, count); assertNotNull(vm.uiState.value.infoMessage)
+        val store = SessionStore(); val vm = BackendAuthViewModel(Provider { BackendAuthRepository(AuthRemote(), store) }, Provider { com.intutec.viveroapp.feature.auth.domain.usecase.ResetPasswordUseCase(BackendAuthRepository(com.intutec.viveroapp.feature.auth.data.remote.ApiBackendAuthRemoteDataSource(transport), store)) }, store)
+        vm.resetPassword("demo@example.invalid", "ABCDEFGHJKMN", "Synthetic new phrase 2026"); vm.resetPassword("demo@example.invalid", "ABCDEFGHJKMN", "Synthetic new phrase 2026"); testScheduler.runCurrent()
+        assertEquals(1, count); assertTrue(vm.recoveryState.value.success); assertNull(store.backend.value.session)
     }
     @Test fun catalogClearsOnLogoutAndNeverRestoresDelayedResponse() = runTest(main.testDispatcher) {
         val store = SessionStore(); activeBackend(store); val remote = Catalog(); val gate = CompletableDeferred<Unit>(); remote.gate = gate

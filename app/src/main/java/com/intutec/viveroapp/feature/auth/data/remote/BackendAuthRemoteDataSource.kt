@@ -27,8 +27,22 @@ interface BackendAuthRemoteDataSource {
     suspend fun context(token: String, expectedUserId: Long? = null): BackendAccessContext
     suspend fun logout(token: String)
     suspend fun changePassword(token: String, current: String, next: String)
+    suspend fun resetPassword(email: String, code: String, next: String)
 }
 class ApiBackendAuthRemoteDataSource @Inject constructor(private val transport: BackendApiTransport) : BackendAuthRemoteDataSource {
+    override suspend fun resetPassword(email: String, code: String, next: String) {
+        require(email.trim().length in 3..254 && email.contains('@'))
+        val normalizedCode = code.uppercase(java.util.Locale.ROOT).replace(" ", "").replace("-", "")
+        require(Regex("^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{12}$").matches(normalizedCode))
+        require(next.codePointCount(0, next.length) in 15..128 && !next.contains('\u0000'))
+        val r = call { transport.passwordReset(buildJsonObject {
+            put("email", email.trim()); put("code", normalizedCode); put("new_password", next)
+        }.toString()) }
+        parse {
+            exact(r, "schema_version", "password_changed", "sessions_revoked")
+            check(integer(r, "schema_version") == 1L && boolean(r, "password_changed") && boolean(r, "sessions_revoked"))
+        }
+    }
     override suspend fun login(email: String, password: String): BackendLogin {
         require(email.trim().length in 3..254 && email.contains('@')) { "Escribe un correo válido." }
         require(password.codePointCount(0, password.length) in 1..128 && !password.contains('\u0000')) { "Escribe una contraseña válida." }

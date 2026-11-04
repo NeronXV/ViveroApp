@@ -56,16 +56,21 @@ class PlantRepository @Inject constructor(private val api:BackendApiTransport,pr
     }
     private fun draft(r:JsonObject):PlantWork {
         val f=r.getValue("fields").jsonObject
-        return PlantWork(id=r.long("id"),name=f.text("approved_name").ifBlank { r.text("original_name") },presentation=f.text("presentation"),categoryId=f["category_id"]?.jsonPrimitive?.longOrNull,
+        return PlantWork(presentationId=f["presentation_id"]?.jsonPrimitive?.longOrNull,scientificName=f.text("scientific_name").ifBlank{r.text("scientific_name")},light=f.text("light_type"),watering=f.text("watering_advice"),climate=f.text("recommended_climate"),maximumHeightCm=f["maximum_height_cm"]?.takeIf{it!=JsonNull}?.jsonPrimitive?.content?:"",specialCare=f.text("special_care"),id=r.long("id"),name=f.text("approved_name").ifBlank { r.text("original_name") },presentation=f.text("presentation"),categoryId=f["category_id"]?.jsonPrimitive?.longOrNull,
             price=f["suggested_price_cents"]?.jsonPrimitive?.longOrNull?.takeIf { it>0 }?.let(::money)?:"",quantity=f["initial_quantity"]?.jsonPrimitive?.longOrNull?.toString()?:"",
             revision=r.long("revision").toInt(),hasImage=r["has_image"]?.jsonPrimitive?.boolean==true,status=r.text("status"),description=f.text("description"),code=f.text("internal_code"),
             needsInitialCount=r["publication"]?.jsonObject?.get("needs_initial_count")?.jsonPrimitive?.booleanOrNull==true,
             readyForSale=r["publication"]?.jsonObject?.get("ready")?.jsonPrimitive?.booleanOrNull==true,fromReceipt=r.text("source_key")=="supplier_purchase_item")
     }
     private fun product(r:JsonObject):PlantWork {
+        val f=r["plant_details"]?.jsonObject?:r
         val name=r.text("common_name");val split=name.lastIndexOf(" · ")
-        return PlantWork(id=r.long("id"),product=true,name=if(split<0)name else name.take(split),presentation=if(split<0)"" else name.substring(split+3),categoryId=r.long("category_id"),price=r.long("price_cents").takeIf{it>0}?.let(::money)?:"",hasImage=r["image"]!=null&&r["image"]!=JsonNull,status="PRODUCT",description=r.text("description"),code=r.text("internal_code"),
+        return PlantWork(presentationId=f["presentation_id"]?.jsonPrimitive?.longOrNull,scientificName=f.text("scientific_name").ifBlank{r.text("scientific_name")},light=f.text("light_type"),watering=f.text("watering_advice"),climate=f.text("recommended_climate"),maximumHeightCm=f["maximum_height_cm"]?.takeIf{it!=JsonNull}?.jsonPrimitive?.content?:"",specialCare=f.text("special_care"),id=r.long("id"),product=true,name=if(split<0)name else name.take(split),presentation=if(split<0)"" else name.substring(split+3),categoryId=r.long("category_id"),price=r.long("price_cents").takeIf{it>0}?.let(::money)?:"",hasImage=r["image"]!=null&&r["image"]!=JsonNull,status="PRODUCT",description=r.text("description"),code=r.text("internal_code"),
             imageId=r["image"]?.takeIf{it!=JsonNull}?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull)
+    }
+    override suspend fun createPresentation(label:String):PlantPresentation {
+        val s=scope();val result=response(api.plantWrite("/api/v1/plants/presentations","POST",s.token,emptyMap(),buildJsonObject{put("label",label)}.toString().toByteArray()))
+        unchanged(s);val p=result.getValue("item").jsonObject;return PlantPresentation(p.long("id"),p.text("label"))
     }
     override suspend fun preview(imageId:Long):ByteArray? {
         val s=scope();val bytes=api.plantImage(imageId,s.token);unchanged(s);return bytes
@@ -81,11 +86,14 @@ class PlantRepository @Inject constructor(private val api:BackendApiTransport,pr
         val s=scope()
         val categories=pages("categories",s,mapOf("status" to "active")).map { PlantCategory(it.long("id"),it.text("name")) }
         val drafts=pages("cataloging",s,mapOf("status" to "ALL")).filter { it.text("status") in listOf("DRAFT","REVIEW") }.map(::draft)
-        val rows=pages("products",s,mapOf("status" to "all"))
+        val raw=pages("products",s,mapOf("status" to "all"))
+        val extras=raw.chunked(100).flatMap { chunk->get("plants/details",s,mapOf("ids" to chunk.joinToString(","){it.long("id").toString()})).getValue("items").jsonArray.map{it.jsonObject} }.associateBy{it.long("id")}
+        val rows=raw.map { r->JsonObject(r+mapOf("plant_details" to requireNotNull(extras[r.long("id")]))) }
+        val options=get("plants/presentations",s).getValue("items").jsonArray.map{val r=it.jsonObject;PlantPresentation(r.long("id"),r.text("label"))}
         val catalog=rows.map(::product)
-        val products=rows.filter { it["is_active"]?.jsonPrimitive?.booleanOrNull==false || it.long("price_cents")==0L }.map(::product)
+        val products=rows.map(::product)
         val direct=if("MANAGE_INVENTORY" in sessions.backend.value.context!!.capabilities)get("inventory/permissions",s)["permissions"]?.jsonObject?.get("can_apply_count")?.jsonPrimitive?.booleanOrNull==true else false
-        unchanged(s);return PlantList(drafts+products,categories,catalog,direct)
+        unchanged(s);return PlantList(drafts+products,categories,catalog,direct,options)
     }
     override suspend fun open(plant:PlantWork):PlantWork {
         val s=scope()
@@ -93,10 +101,12 @@ class PlantRepository @Inject constructor(private val api:BackendApiTransport,pr
         val before=get("products/${plant.id}/edit-version",s).long("revision").toInt()
         val row=pages("products",s,mapOf("status" to "all")).firstOrNull { it.long("id")==plant.id }?:error("No se encontró la planta.")
         val prep=get("products/${plant.id}/preparation",s)
+        val extras=get("plants/details",s,mapOf("ids" to plant.id.toString())).getValue("items").jsonArray.single().jsonObject
+        check(extras.long("id")==plant.id) { "Características incompatibles." }
         val after=get("products/${plant.id}/edit-version",s).long("revision").toInt()
         check(before==after) { "La ficha cambió. Vuelve a consultarla." }
         val baseline=if("MANAGE_INVENTORY" in sessions.backend.value.context!!.capabilities)get("inventory/count-baseline",s,mapOf("product_id" to plant.id.toString())) else null
-        return product(row).copy(revision=after,status=prep.text("commercial_state"),quantity=baseline?.text("quantity")?:"No disponible",baselineMovementId=baseline?.long("movement_id"),
+        return product(JsonObject(row+mapOf("plant_details" to extras))).copy(revision=after,status=prep.text("commercial_state"),quantity=baseline?.text("quantity")?:"No disponible",baselineMovementId=baseline?.long("movement_id"),
             needsInitialCount=prep["initial_count_confirmed"]?.jsonPrimitive?.booleanOrNull==false,
             readyForSale=prep["ready"]?.jsonPrimitive?.booleanOrNull==true)
     }
@@ -174,7 +184,7 @@ class PlantRepository @Inject constructor(private val api:BackendApiTransport,pr
         if(publish)require("PUBLISH_CATALOGING" in capabilities) { "No tienes permiso para publicar." }
         val cents=plantCents(plant.price);val qty=if(plant.product)null else plantQuantity(plant.quantity)
         if(publish)require(plant.categoryId!=null&&plant.presentation.isNotBlank()) { "Completa presentación y categoría." }
-        val fields=buildJsonObject { put("approved_name",plant.name.trim());put("presentation",plant.presentation.trim());put("category_id",plant.categoryId?.let(::JsonPrimitive)?:JsonNull);put("internal_code",plant.code);put("description",plant.description);put("suggested_price_cents",cents?.let(::JsonPrimitive)?:JsonNull);put("initial_quantity",qty?.let(::JsonPrimitive)?:JsonNull) }
+        val fields=buildJsonObject { details(plant); put("approved_name",plant.name.trim());put("presentation",plant.presentation.trim());put("category_id",plant.categoryId?.let(::JsonPrimitive)?:JsonNull);put("internal_code",plant.code);put("description",plant.description);put("suggested_price_cents",cents?.let(::JsonPrimitive)?:JsonNull);if(!plant.fromReceipt)put("initial_quantity",qty?.let(::JsonPrimitive)?:JsonNull) }
         if(publish){
             require("MANAGE_PRICES" in capabilities) { "No tienes permiso para confirmar el precio." }
             var work=plant
@@ -188,8 +198,10 @@ class PlantRepository @Inject constructor(private val api:BackendApiTransport,pr
             }
             if(work.photoPath!=null)work=write(s,Attempt("/api/v1/${if(work.product)"products/${work.id}/catalog-photo" else "cataloging/${work.id}/photo"}","PUT","",UUID.randomUUID().toString(),work,true))
             val confirmFields=if(work.product)buildJsonObject {
+                details(work)
                 put("common_name",work.name.trim()+" · "+work.presentation.trim());put("category_id",requireNotNull(work.categoryId));put("description",work.description.trim())
             } else buildJsonObject {
+                details(work)
                 put("approved_name",work.name.trim());put("presentation",work.presentation.trim());put("category_id",requireNotNull(work.categoryId))
                 put("internal_code",work.code.trim());put("description",work.description.trim())
             }
@@ -200,6 +212,7 @@ class PlantRepository @Inject constructor(private val api:BackendApiTransport,pr
         }
         val path=if(plant.product)"products/${plant.id}" else if(plant.id==0L)"cataloging" else "cataloging/${plant.id}"
         val body=if(plant.product)buildJsonObject {
+            details(plant)
             put("common_name",plant.name.trim()+if(plant.presentation.isBlank())"" else " · ${plant.presentation.trim()}")
             plant.categoryId?.let { put("category_id",it) };put("description",plant.description)
             if("MANAGE_PRICES" in capabilities&&cents!=null)put("price_cents",cents)
@@ -223,3 +236,12 @@ private class PlantFailure(val status:Int,val code:String):IllegalStateException
 private fun JsonObject.text(key:String)=this[key]?.jsonPrimitive?.contentOrNull?:""
 private fun JsonObject.long(key:String)=getValue(key).jsonPrimitive.long
 private fun money(cents:Long)="${cents/100}.${(cents%100).toString().padStart(2,'0')}"
+
+private fun kotlinx.serialization.json.JsonObjectBuilder.details(p:PlantWork) {
+    put("presentation_id",p.presentationId?.let(::JsonPrimitive)?:JsonNull)
+    put("scientific_name",p.scientificName)
+    put("light_type",p.light);put("watering_advice",p.watering);put("recommended_climate",p.climate);put("special_care",p.specialCare)
+    val height=p.maximumHeightCm.trim().takeIf{it.isNotEmpty()}?.toDoubleOrNull()
+    require(p.maximumHeightCm.isBlank()||height!=null&&height>0&&height<=99999999.99){"Revisa la altura máxima en centímetros."}
+    put("maximum_height_cm",height?.let(::JsonPrimitive)?:JsonNull)
+}

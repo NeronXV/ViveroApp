@@ -63,7 +63,7 @@ class BackendSalesUiTest {
         var state by mutableStateOf(cart);var removed=0;var quotes=0
         ui.setContent { ViveroAppTheme { BackendCartContent(state,{},{},{},
             { _,quantity -> state=state.copy(cart=state.cart!!.copy(items=state.cart!!.items.map { it.copy(quantity=quantity) })) },
-            { removed++;state=state.copy(cart=null) },{}, { quotes++ },{},{},{},{},{}) } }
+            { removed++;state=state.copy(cart=null) },{}, { quotes++ },{},{},{},{},{}, onRefresh = {}) } }
         capture("carrito-articulos")
         ui.onNodeWithContentDescription("Aumentar Monstera deliciosa").performClick()
         ui.runOnIdle { assertEquals(3,state.cart!!.items.single().quantity) }
@@ -77,7 +77,7 @@ class BackendSalesUiTest {
     @Test fun uncertainSubmissionNeverOffersAnotherSendAndKeepsRecoveryVisible() {
         var checked:Long?=null
         val state=cart.copy(journal=listOf(BackendSaleJournalEntry(8,"UNCERTAIN",50000,cart.cart!!.saleLines(),"Sin conexión",null)))
-        ui.setContent { ViveroAppTheme { BackendCartContent(state,{},{},{},{_,_->},{},{},{},{},{},{},{checked=it},{}) } }
+        ui.setContent { ViveroAppTheme { BackendCartContent(state,{},{},{},{_,_->},{},{},{},{},{},{},{}, onCheck = { checked=it }, onRefresh = {}) } }
         ui.onNodeWithText("Enviar a caja").assertIsNotEnabled()
         ui.onNodeWithText("Consultar resultado").assertIsDisplayed().performClick();ui.runOnIdle { assertEquals(8L,checked) }
         capture("envio-por-comprobar")
@@ -85,7 +85,7 @@ class BackendSalesUiTest {
     @Test fun successShowsOriginalShortFolioAndTotalWithNewSaleAndHistory() {
         var newSale=0;var history=0
         val state=cart.copy(cart=null,sent=BackendSaleJournalEntry(8,"SYNCED",50000,listOf(BackendSaleLine(1,2)),null,BackendStoredSaleReceipt(90,"VD-0090","SENT_TO_CASHIER")))
-        ui.setContent { ViveroAppTheme { BackendCartContent(state,{},{},{history++},{_,_->},{},{},{},{},{},{newSale++},{},{}) } }
+        ui.setContent { ViveroAppTheme { BackendCartContent(state,{},{},{history++},{_,_->},{},{},{},{},{},{newSale++},{},{}, onRefresh = {}) } }
         ui.onNodeWithText("Venta enviada a Caja").assertIsDisplayed();ui.onNodeWithText("VD-0090").assertIsDisplayed()
         capture("venta-confirmada")
         ui.onNodeWithText("Mis ventas").performClick();ui.onNodeWithText("Nueva venta").performClick()
@@ -94,7 +94,7 @@ class BackendSalesUiTest {
     @Test fun quotedPricesAreReviewedAndConfirmationDoesNotResendWhileBusy() {
         var sent=0;var state by mutableStateOf(cart.copy(quote=BackendSaleQuote(3,52000,0,52000,
             listOf(BackendSaleQuotedLine(1,2,"Monstera deliciosa","PL-001",26000,26000,52000)))))
-        ui.setContent { ViveroAppTheme { BackendCartContent(state,{},{},{},{_,_->},{},{},{},{sent++;state=state.copy(working=true)},{},{},{},{}) } }
+        ui.setContent { ViveroAppTheme { BackendCartContent(state,{},{},{},{_,_->},{},{},{},{sent++;state=state.copy(working=true)},{},{},{},{}, onRefresh = {}) } }
         ui.onNodeWithText("El importe se actualizó. Revisa los precios antes de confirmar.").assertIsDisplayed()
         capture("confirmar-precios")
         ui.onNodeWithText("Confirmar y enviar").performClick();ui.onNodeWithText("Confirmar y enviar").assertIsNotEnabled()

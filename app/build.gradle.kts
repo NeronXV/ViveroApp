@@ -56,8 +56,8 @@ android {
         applicationId = "com.intutec.viveroapp"
         minSdk = 24
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.0.11-vps"
+        versionCode = 13
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Public origin only; credentials and sessions never belong in BuildConfig.

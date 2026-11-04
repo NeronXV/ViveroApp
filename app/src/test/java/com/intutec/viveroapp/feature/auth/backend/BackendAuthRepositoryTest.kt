@@ -23,8 +23,10 @@ class BackendAuthRepositoryTest {
     private inner class Fake : BackendAuthRemoteDataSource {
         var contextError: Exception? = null; var logoutError: Exception? = null
         var passwordError: Exception? = null; var passwordCalls = 0
+        var resetCalls = 0; var resetError: Exception? = null; var resetGate: CompletableDeferred<Unit>? = null
         var contextGate: CompletableDeferred<BackendAccessContext>? = null
         var logouts = 0; var logins = 0
+        override suspend fun resetPassword(email: String, code: String, next: String) { resetCalls++; resetGate?.await(); resetError?.let { throw it } }
         override suspend fun login(email: String, password: String): BackendLogin { logins++; return BackendLogin(token, 3600) }
         override suspend fun context(token: String, expectedUserId: Long?): BackendAccessContext { contextError?.let { throw it }; return contextGate?.await() ?: access }
         override suspend fun changePassword(token: String, current: String, next: String) { passwordCalls++; passwordError?.let { throw it } }
@@ -115,4 +117,30 @@ class BackendAuthRepositoryTest {
         assertTrue(repository.signIn("demo@example.invalid", "demo").isFailure)
         assertEquals(1, fake.logouts); assertNull(store.backend.value.session); assertNull(store.backend.value.context)
     }
+    @Test fun recoveryNeverCreatesSessionAndDoesNotRetryUncertainResults() = runTest {
+        val store = SessionStore(); val fake = Fake(); val repository = BackendAuthRepository(fake, store)
+        assertTrue(repository.resetPassword("demo@example.invalid", "ABCDEFGHJKMN", "Synthetic phrase 2026").isSuccess)
+        assertNull(store.backend.value.session); assertEquals(0, fake.logins); assertEquals(1, fake.resetCalls)
+        fake.resetError = BackendAuthException(0)
+        val result = repository.resetPassword("demo@example.invalid", "ABCDEFGHJKMN", "Synthetic phrase 2026")
+        assertTrue(result.isFailure); assertTrue(result.exceptionOrNull()!!.message!!.contains("No se confirmó"))
+        assertEquals(2, fake.resetCalls); assertNull(store.backend.value.session)
+    }
+    @Test fun recoveryRejectsDuplicateRequestsAndPropagatesCancellation() = runTest {
+        val store = SessionStore(); val fake = Fake(); fake.resetGate = CompletableDeferred()
+        val repository = BackendAuthRepository(fake, store)
+        val first = async { repository.resetPassword("demo@example.invalid", "ABCDEFGHJKMN", "Synthetic phrase 2026") }; runCurrent()
+        assertTrue(repository.resetPassword("demo@example.invalid", "ABCDEFGHJKMN", "Synthetic phrase 2026").isFailure)
+        assertEquals(1, fake.resetCalls)
+        first.cancel(); runCurrent(); assertTrue(first.isCancelled); assertNull(store.backend.value.session)
+        fake.resetGate = null
+        assertTrue(repository.resetPassword("demo@example.invalid", "ABCDEFGHJKMN", "Synthetic phrase 2026").isSuccess)
+    }
+    @Test fun recoveryCannotReplaceAnAuthenticatedIdentity() = runTest {
+        val store = SessionStore(); val fake = Fake(); val repository = BackendAuthRepository(fake, store)
+        repository.signIn("demo@example.invalid", "old")
+        assertTrue(repository.resetPassword("another@example.invalid", "ABCDEFGHJKMN", "Synthetic phrase 2026").isFailure)
+        assertEquals(0, fake.resetCalls); assertNotNull(store.backend.value.session)
+    }
+
 }

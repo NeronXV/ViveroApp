@@ -108,4 +108,21 @@ class BackendAuthRepository(
             store.expireBackend(nowMillis())
         }
     }
+    override suspend fun resetPassword(email: String, code: String, next: String): Result<Unit> {
+        if (!operation.tryLock()) return Result.failure(IllegalStateException("Hay una operación de acceso en curso."))
+        try {
+            if (state.value.session != null) return Result.failure(IllegalStateException("Cierra tu sesión antes de recuperar el acceso."))
+            remote.resetPassword(email, code, next)
+            return Result.success(Unit)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) {
+            val message = when ((error as? BackendAuthException)?.status) {
+                400 -> "No se pudo restablecer el acceso. Revisa el correo y el código; si venció o agotó sus intentos, solicita otro al administrador."
+                429 -> "Demasiados intentos. Espera 15 minutos antes de volver a intentar."
+                503 -> "La recuperación presencial no está disponible en este momento. Consulta al administrador."
+                else -> "No se confirmó el cambio. Intenta iniciar sesión con tu contraseña nueva; si no funciona, consulta al administrador antes de repetir."
+            }
+            return Result.failure(IllegalStateException(message))
+        } finally { operation.unlock() }
+    }
 }

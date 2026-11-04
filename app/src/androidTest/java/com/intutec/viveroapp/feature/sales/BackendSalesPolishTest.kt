@@ -63,7 +63,7 @@ class BackendSalesPolishTest {
         capture("catalogo-oscuro")
     }
     @Test fun cartActionsKeepTouchTargetsAndSendAccessible() {
-        ui.setContent { ViveroAppTheme { BackendCartContent(cart,{},{},{},{_,_->},{},{},{},{},{},{},{},{}) } }
+        ui.setContent { ViveroAppTheme { BackendCartContent(cart,{},{},{},{_,_->},{},{},{},{},{},{},{},{}, onRefresh = {}) } }
         target(ui.onNodeWithContentDescription("Aumentar Monstera deliciosa"))
         target(ui.onNodeWithContentDescription("Disminuir Monstera deliciosa"))
         target(ui.onNodeWithContentDescription("Quitar Monstera deliciosa"))
@@ -74,7 +74,7 @@ class BackendSalesPolishTest {
         var sent=0; var dismissed=0
         val items=(1L..20L).map { BackendSaleQuotedLine(it,1,"Planta de ensayo $it","PL-$it",2500,2500,2500) }
         val state=cart.copy(quote=BackendSaleQuote(3,50000,0,50000,items))
-        ui.setContent { ViveroAppTheme { BackendCartContent(state,{},{},{},{_,_->},{},{},{},{sent++},{dismissed++},{},{},{}) } }
+        ui.setContent { ViveroAppTheme { BackendCartContent(state,{},{},{},{_,_->},{},{},{},{sent++},{dismissed++},{},{},{}, onRefresh = {}) } }
         target(ui.onNodeWithText("Confirmar y enviar"))
         target(ui.onNodeWithText("Volver al carrito"))
         ui.onNodeWithText("Total: $500.00").assertIsDisplayed()
@@ -102,7 +102,7 @@ class BackendSalesPolishTest {
     @Test fun changedPriceQuoteKeepsProductWarningTotalAndConfirmationReadable() {
         val state=cart.copy(quote=BackendSaleQuote(3,52000,0,52000,
             listOf(BackendSaleQuotedLine(1,2,"Monstera deliciosa","PL-001",26000,26000,52000))))
-        ui.setContent { ViveroAppTheme { BackendCartContent(state,{},{},{},{_,_->},{},{},{},{},{},{},{},{}) } }
+        ui.setContent { ViveroAppTheme { BackendCartContent(state,{},{},{},{_,_->},{},{},{},{},{},{},{},{}, onRefresh = {}) } }
         ui.onNodeWithText("El importe se actualizó. Revisa los precios antes de confirmar.").assertIsDisplayed()
         ui.onNodeWithText("Monstera deliciosa\n2 × $260.00 · $520.00").assertIsDisplayed()
         ui.onNodeWithText("Total: $520.00").assertIsDisplayed()

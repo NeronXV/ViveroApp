@@ -44,6 +44,7 @@ class BackendAuthRemoteTest {
     private class Fake(var response: BackendApiResponse) : BackendApiTransport {
         var body = ""; var path = ""; var calls = 0; var error: Exception? = null
         private fun result(): BackendApiResponse { calls++; error?.let { throw it }; return response }
+        override suspend fun passwordReset(body: String): BackendApiResponse { this.body = body; path = "/api/v1/auth/password-reset"; return result() }
         override suspend fun login(body: String): BackendApiResponse { this.body = body; path = "/api/v1/auth/login"; return result() }
         override suspend fun get(path: String, token: String): BackendApiResponse { this.path = path; return result() }
         override suspend fun post(path: String, token: String, headers: Map<String, String>, body: String): BackendApiResponse { this.path = path; this.body = body; return result() }
@@ -98,4 +99,30 @@ class BackendAuthRemoteTest {
             catch (error: BackendAuthException) { assertEquals(502, error.status) }
         }
     }
+    @Test fun recoveryIsAnonymousPreservesPasswordAndRequiresRevocation() = runTest {
+        val fake = Fake(BackendApiResponse(200, """{"schema_version":1,"password_changed":true,"sessions_revoked":true}"""))
+        val source = ApiBackendAuthRemoteDataSource(fake)
+        source.resetPassword(" demo@example.invalid ", "abcd-efgh jkmn", "  Synthetic new phrase 2026  ")
+        assertEquals("/api/v1/auth/password-reset", fake.path)
+        val body = Json.parseToJsonElement(fake.body).jsonObject
+        assertEquals("ABCDEFGHJKMN", body["code"]!!.jsonPrimitive.content)
+        assertEquals("  Synthetic new phrase 2026  ", body["new_password"]!!.jsonPrimitive.content)
+        assertEquals(1, fake.calls)
+        fake.response = BackendApiResponse(200, """{"schema_version":1,"password_changed":true,"sessions_revoked":false}""")
+        try { source.resetPassword("demo@example.invalid", "ABCDEFGHJKMN", "Synthetic new phrase 2026"); fail() }
+        catch (error: BackendAuthException) { assertEquals(502, error.status) }
+        fake.response = BackendApiResponse(429, "private server detail")
+        try { source.resetPassword("demo@example.invalid", "ABCDEFGHJKMN", "Synthetic new phrase 2026"); fail() }
+        catch (error: BackendAuthException) { assertEquals(429, error.status); assertFalse(error.message!!.contains("private")) }
+        assertEquals(3, fake.calls)
+    }
+    @Test fun recoveryRejectsShortPasswordAndInvalidCodeBeforeTransport() = runTest {
+        val fake = Fake(BackendApiResponse(200, "{}"))
+        for ((code, password) in listOf("short" to "Synthetic new phrase 2026", "ABCDEFGHJKMN" to "short")) {
+            try { ApiBackendAuthRemoteDataSource(fake).resetPassword("demo@example.invalid", code, password); fail() }
+            catch (_: IllegalArgumentException) { }
+        }
+        assertEquals(0, fake.calls)
+    }
+
 }

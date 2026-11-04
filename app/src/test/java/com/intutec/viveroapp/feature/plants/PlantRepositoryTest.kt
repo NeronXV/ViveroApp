@@ -44,6 +44,22 @@ class PlantRepositoryTest {
             return BackendApiResponse(200,if(path.contains("/products/"))"""{"revision":3}""" else """{"id":7,"original_name":"Ficus","fields":{},"revision":2,"status":"DRAFT","has_image":false}""")
         }
     }
+    @Test fun newAttributesSurviveLostResponseAndProductEditsAvoidInventory()=runTest {
+        val store=SessionStore();activeBackend(store,permissions=permissions)
+        val api=Api();val memory=Memory();val repository=repo(api,store,memory)
+        val plant=PlantWork(id=7,product=true,name="Synthetic",presentation="Bolsa B2",presentationId=2,scientificName="Synthetic species",light="Sombra",watering="Cada 7 días",climate="Templado",maximumHeightCm="120.5",specialCare="No encharcar")
+        try{repository.save(plant,false);fail()}catch(_:java.io.IOException){}
+        api.lose=false;repo(api,store,memory).recover()
+        assertEquals(api.writes[0],api.writes[1]);val body=api.writes[0].body
+        listOf("presentation_id","maximum_height_cm","special_care","light_type","watering_advice","recommended_climate","scientific_name").forEach { assertTrue(body.contains(it)) }
+        assertFalse(body.contains("initial_quantity"));assertTrue(api.writes.all{it.path=="/api/v1/products/7"})
+    }
+    @Test fun receiptDraftDoesNotResubmitItsManagedQuantity()=runTest {
+        val store=SessionStore();activeBackend(store,permissions=permissions)
+        val api=Api().apply{lose=false}
+        repo(api,store,Memory()).save(PlantWork(id=7,name="Synthetic receipt",presentation="Bolsa B2",fromReceipt=true,quantity="8"),false)
+        assertFalse(api.writes.single().body.contains("initial_quantity"))
+    }
     private val permissions=setOf("MANAGE_PRODUCTS","MANAGE_PRICES","PUBLISH_CATALOGING")
     @Test fun directRegistrationIncludesExplicitZeroWithoutASecondInventoryWrite()=runTest {
         val store=SessionStore();activeBackend(store,permissions=permissions+"MANAGE_INVENTORY")

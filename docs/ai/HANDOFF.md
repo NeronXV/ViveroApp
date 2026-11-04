@@ -1,50 +1,14 @@
-# HANDOFF — BajaStack AI Workflow 1.0
+# HANDOFF — Punto estable Android aceptado
 
-## Estado de la entrega
+4 de noviembre de 2026, America/Mazatlan. Pedro confirmó que la cámara ya funciona y pidió subir esta versión a GitHub como punto de retorno.
 
-- Fecha de referencia: 20 de octubre de 2026 (America/Mazatlan).
-- Cierre aprobado por Pedro: metodología documental con tres ajustes menores.
-  Lectura contextual selectiva, documentos MVP selectivos y HANDOFF de entrega activa.
-- No hay tarea funcional activa. Este archivo registra el cierre, no un historial
-  acumulativo; al iniciar otra tarea significativa, reemplazar el estado operativo.
-- Responsable del cierre: Codex; coordinar un único editor/agente antes de relevar.
+- Base previa: `main`, `58afeb24ed2d4b4aa6743216d62866fadc4849ee`. Checkpoint Android identificado por la etiqueta `android-stable-1.0.0-2026-11-04`; consultar el commit resuelto por esa etiqueta, no deducirlo de este documento.
+- Alcance del commit: todos los cambios de `app/` que forman la compilación aceptada, incluidos los preexistentes de fichas y recuperación de acceso, más esta continuidad, la nota de cámara y la guía de retorno. Backend/SQL/Docker/IDE y documentación ajena permanecen como cambios locales previos sin incluir.
+- Corrección de cámara: conserva paso, borrador y destino durante la verificación de permisos de la misma sesión; espera el resultado y mantiene los límites entre cuenta, token, sucursal y acceso. [Diagnóstico y evidencia](CORRECCION-CAMARA-2026-11-04.md).
+- Aceptación física: Pedro confirmó «ya jalo» tras probar la actualización. No se atribuyen pruebas adicionales de cancelación, muerte del proceso o subida productiva a esa confirmación.
+- Validación para este checkpoint: suite unitaria completa `testDebugUnitTest`, 406 casos, 404 aprobados y 2 omitidos, cero fallos/errores. Evidencia de la corrección en esta misma conversación: compilación debug y de pruebas aprobadas, prueba física sintética FileProvider/JPEG `OK (1 test)`.
+- Artefacto aceptado: Android 1.0.0/código 13, paquete `com.intutec.viveroapp`, firma debug existente; SHA256 `dbf6bef4d884fa8d1996d223a2dd7dbb2a68d7cc2613a4b79b4b14e19b9994d7`. Instalado por actualización sin desinstalar/limpiar datos. APK local en `app/build/outputs/apk/debug/app-debug.apk`; no adjunto a GitHub.
+- [Guía de retorno](ANDROID-ESTABLE-2026-11-04.md): recuperar fuentes en copia separada y conservar firma/configuración privadas. La etiqueta Android no es respaldo de datos ni del backend actual; no desplegar el backend histórico de esa etiqueta como rollback integral.
+- Autorización de esta tarea: commit, etiqueta y push del checkpoint Android a `NeronXV/ViveroApp`. Sin force-push, despliegue, migraciones, restauraciones ni cierre INTUTEC. No extender esos permisos a futuras publicaciones.
 
-## Base y alcance
-
-- Repositorio: `ViveroApp`; rama: `main`.
-- Commit base de la entrega: `35149cfec94e07bdef692a35905b128e59e5a7a1`.
-- Base del repositorio vecino: `c5e7935e6de2b0bf853747ed280c01a6c1845faa`.
-- Se modifica `AGENTS.md` y se crean `docs/ai/PROJECT.md` y este archivo.
-- Etiqueta `prod-reception-pdf-2026-10-20` preservada, sin moverla ni recrearla.
-- Trabajo ajeno que permanece local y debe conservarse:
-
-- `.idea/misc.xml`
-- `app/src/androidTest/java/com/intutec/viveroapp/feature/sales/BackendSalesPolishTest.kt`
-- `app/src/androidTest/java/com/intutec/viveroapp/feature/sales/BackendSalesUiTest.kt`
-
-## Decisiones y verificación del cierre
-
-- PROJECT se consulta por necesidad de arquitectura/contexto; HANDOFF al retomar,
-  cambiar agente o continuar pendientes. No cargar ambos automáticamente en tareas aisladas.
-- Estado/roadmap/reglas MVP/tarea de Web se consultan por secciones según necesidad;
-  no se exige leer los cuatro completos. Se conservan reglas críticas de seguridad.
-- Solo seis Markdown autorizados entre ambos repositorios; sin código funcional,
-  contratos, dependencias, datos, producción ni cambios en el diseño de aplicaciones.
-- Comprobaciones documentales: enlaces/rutas, UTF-8, contenido sensible y
-  `git diff --check`. Sin builds ni pruebas de aplicación; evidencia histórica no repetida.
-- Commit documental y push a `main` autorizados para este cierre, condicionados
-  a que no existan novedades remotas inesperadas. La sincronización se comprueba
-  en las referencias Git reales; este resumen no constituye prueba de publicación.
-
-## Pendientes y siguiente acción
-
-- Ningún permiso operativo se transfiere mediante este archivo o un relevo.
-  Para otro alcance, verificar autorización directa de Pedro para acción y destino.
-- Siguiente acción exacta: confirmar el commit documental en `main` remoto al
-  cerrar la publicación; después esperar la próxima solicitud, sin iniciar otra tarea.
-- Al retomar: comprobar raíz, rama, HEAD, `git status --short`, cambios abiertos
-  y evidencia antes de escribir. No repetir operaciones sin comprobar su resultado.
-  Sustituir este estado operativo al comenzar una nueva entrega significativa.
-- Pendiente independiente: guardar una recepción real aún necesita aceptación.
-  Pedro confirmó lectura de ticket y cotización; ver [PROJECT](PROJECT.md) para
-  evidencia enlazada. No se probó ni se modificó ese flujo en esta entrega.
+Siguiente acción al retomar: comprobar Git local y que la etiqueta remota resuelva al checkpoint publicado. Conservar esa etiqueta; continuar cambios posteriores en nuevos commits. Si Pedro pide volver a esta versión, seguir la guía sin borrar trabajo ni datos y verificar compatibilidad con backend y esquema instalados.

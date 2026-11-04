@@ -2,7 +2,7 @@ package com.intutec.viveroapp.feature.auth.presentation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.intutec.viveroapp.core.network.BackendApiTransport
+import com.intutec.viveroapp.feature.auth.domain.usecase.ResetPasswordUseCase
 import com.intutec.viveroapp.core.session.*
 import com.intutec.viveroapp.feature.auth.domain.repository.BackendAuthGateway
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -14,12 +14,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.*
 
 @HiltViewModel
 class BackendAuthViewModel @Inject constructor(
     gateway: Provider<BackendAuthGateway>,
-    private val transport: Provider<BackendApiTransport>,
+    private val recovery: Provider<ResetPasswordUseCase>,
     sessions: SessionStore,
 ) : ViewModel() {
     private val _passwordChange = MutableStateFlow(BackendPasswordChangeState())
@@ -87,22 +86,22 @@ class BackendAuthViewModel @Inject constructor(
             } finally { _passwordChange.update { it.copy(working = false) } }
         }
     }
-    fun sendPasswordReset() {
+    private val _recoveryState = MutableStateFlow(BackendPasswordRecoveryState())
+    val recoveryState = _recoveryState.asStateFlow()
+    fun clearRecovery() { if (!_recoveryState.value.working) _recoveryState.value = BackendPasswordRecoveryState() }
+    fun resetPassword(email: String, code: String, next: String) {
         if (repository == null || action?.isActive == true || repository.state.value.session != null) return
-        val email = _uiState.value.email.trim()
+        _recoveryState.value = BackendPasswordRecoveryState(working = true)
         action = viewModelScope.launch {
-            _uiState.update { it.copy(status = AuthStatus.WORKING, errorMessage = null, infoMessage = null) }
             try {
-                require(email.length in 3..254 && email.contains('@'))
-                val response = transport.get().recovery(buildJsonObject { put("email", email) }.toString())
-                val body = Json.parseToJsonElement(response.body).jsonObject
-                check(response.status == 202 && body.keys == setOf("accepted") && body["accepted"] == JsonPrimitive(true))
-                _uiState.update { it.copy(infoMessage = "Si tu cuenta permite recuperación, recibirás instrucciones para continuar en la Web.") }
+                val result = recovery.get()(email, code, next)
+                _recoveryState.value = BackendPasswordRecoveryState(success = result.isSuccess, error = result.exceptionOrNull()?.message)
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { _uiState.update { it.copy(errorMessage = "No se confirmó la solicitud de recuperación. Intenta más tarde.") } }
-            finally { _uiState.update { it.copy(status = AuthStatus.SIGNED_OUT, password = "") } }
+            catch (_: Exception) { _recoveryState.value = BackendPasswordRecoveryState(error = "No se confirmó el cambio. Consulta al administrador antes de repetir.") }
+            finally { _recoveryState.update { it.copy(working = false) } }
         }
     }
 }
 
 data class BackendPasswordChangeState(val working: Boolean = false, val error: String? = null)
+data class BackendPasswordRecoveryState(val working: Boolean = false, val success: Boolean = false, val error: String? = null)

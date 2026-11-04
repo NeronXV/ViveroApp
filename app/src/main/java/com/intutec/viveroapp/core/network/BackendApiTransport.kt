@@ -28,12 +28,13 @@ data class BackendApiResponse(val status: Int, val body: String)
 // Native commercial and inventory writes stay disabled until their flows are approved.
 internal fun backendNativeRequestAllowed(path: String, method: HttpMethod, operationsEnabled: Boolean): Boolean =
     operationsEnabled || nativePlantRequest(path,method) || method == HttpMethod.Get || (method == HttpMethod.Post && path in setOf(
-        "/api/v1/auth/login", "/api/v1/auth/recovery", "/api/v1/auth/logout",
+        "/api/v1/auth/login", "/api/v1/auth/password-reset", "/api/v1/auth/logout",
         "/api/v1/auth/change-password", "/api/v1/products/scan",
         "/api/v1/inventory/counts/result", "/api/v1/inventory/receptions/result",
     ))
 internal fun nativePlantRequest(path:String,method:HttpMethod):Boolean =
     (path=="/api/v1/inventory/direct-counts" && method==HttpMethod.Post) ||
+    (path=="/api/v1/plants/presentations" && method==HttpMethod.Post) ||
     (path=="/api/v1/plants/confirm" && method==HttpMethod.Post) ||
     (path=="/api/v1/cataloging" && method==HttpMethod.Post) ||
     (Regex("^/api/v1/cataloging/[1-9][0-9]*$").matches(path) && method==HttpMethod.Patch) ||
@@ -48,7 +49,7 @@ interface BackendApiTransport {
     suspend fun plantRead(path:String,token:String,headers:Map<String,String>,query:Map<String,String>):BackendApiResponse = throw UnsupportedOperationException()
     suspend fun plantWrite(path:String,method:String,token:String,headers:Map<String,String>,body:ByteArray):BackendApiResponse = throw UnsupportedOperationException()
     suspend fun login(body: String): BackendApiResponse = throw UnsupportedOperationException()
-    suspend fun recovery(body: String): BackendApiResponse = throw UnsupportedOperationException()
+    suspend fun passwordReset(body: String): BackendApiResponse = throw UnsupportedOperationException()
     suspend fun get(path: String, token: String): BackendApiResponse = throw UnsupportedOperationException()
     suspend fun get(path: String, token: String, query: Map<String, String>): BackendApiResponse =
         if (query.isEmpty()) get(path, token) else throw UnsupportedOperationException()
@@ -88,7 +89,7 @@ class KtorBackendApiTransport @Inject constructor(
         return execute(path,HttpMethod.parse(method),token,headers,body)
     }
     override suspend fun login(body: String): BackendApiResponse = execute("/api/v1/auth/login", HttpMethod.Post, null, emptyMap(), body)
-    override suspend fun recovery(body: String): BackendApiResponse = execute("/api/v1/auth/recovery", HttpMethod.Post, null, emptyMap(), body)
+    override suspend fun passwordReset(body: String): BackendApiResponse = execute("/api/v1/auth/password-reset", HttpMethod.Post, null, emptyMap(), body)
     override suspend fun get(path: String, token: String): BackendApiResponse = execute(path, HttpMethod.Get, token, emptyMap(), null)
     override suspend fun get(path: String, token: String, query: Map<String, String>): BackendApiResponse =
         execute(path, HttpMethod.Get, token, emptyMap(), null, query)
@@ -99,7 +100,7 @@ class KtorBackendApiTransport @Inject constructor(
             "Esta operación se realiza desde el portal Web autorizado."
         }
         require(Regex("^/api/v1/[a-z0-9/-]+$").matches(path) && !path.contains("//"))
-        require(if (token == null) path in setOf("/api/v1/auth/login", "/api/v1/auth/recovery") && method == HttpMethod.Post else Regex("^[A-Za-z0-9_-]{43}$").matches(token))
+        require(if (token == null) path in setOf("/api/v1/auth/login", "/api/v1/auth/password-reset") && method == HttpMethod.Post else Regex("^[A-Za-z0-9_-]{43}$").matches(token))
         val response = client.request(origin + path) {
             url { query.forEach { (name, value) -> parameters.append(name, value) } }
             this.method = method

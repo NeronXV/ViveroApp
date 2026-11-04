@@ -9,6 +9,7 @@ interface BackendAuthGateway {
     suspend fun refresh(): Result<Unit>
     suspend fun signOut(): Result<Unit>
     suspend fun changePassword(current: String, next: String): Result<Unit>
+    suspend fun resetPassword(email: String, code: String, next: String): Result<Unit>
     // Launch from the owning ViewModel scope when this session is activated.
     suspend fun monitorExpiry()
 }

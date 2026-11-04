@@ -43,6 +43,7 @@ fun ViveroApp(authViewModel: BackendAuthViewModel = hiltViewModel()) {
     val navController = rememberNavController()
     val auth by authViewModel.uiState.collectAsStateWithLifecycle()
     val passwordChange by authViewModel.passwordChange.collectAsStateWithLifecycle()
+    val recovery by authViewModel.recoveryState.collectAsStateWithLifecycle()
     val owner = LocalLifecycleOwner.current
     val context = LocalContext.current
     val web = remember { runCatching { backendApiOrigin(BuildConfig.BACKEND_WEB_URL, BuildConfig.DEBUG) }.getOrNull() }
@@ -108,7 +109,10 @@ fun ViveroApp(authViewModel: BackendAuthViewModel = hiltViewModel()) {
         composable<SplashRoute> { SplashScreen() }
         composable<LoginRoute> { LoginScreen(auth, authViewModel::onEmailChanged, authViewModel::onPasswordChanged,
             authViewModel::togglePasswordVisibility, authViewModel::signIn, { authViewModel.clearMessages(); navController.navigate(PasswordResetRoute) }) }
-        composable<PasswordResetRoute> { PasswordResetScreen(auth, authViewModel::onEmailChanged, authViewModel::sendPasswordReset, { navController.navigateUp() }) }
+        composable<PasswordResetRoute> {
+            DisposableEffect(Unit) { authViewModel.clearRecovery(); onDispose { authViewModel.clearRecovery() } }
+            PasswordResetScreen(auth.email, auth.remoteConfigured, recovery, authViewModel::resetPassword, { navController.navigateUp() })
+        }
         composable<HomeRoute> {
             BackendHomeScreen(
                 session = auth.backend,
