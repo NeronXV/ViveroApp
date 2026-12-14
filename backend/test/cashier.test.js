@@ -6,6 +6,11 @@ const claim_token = 'a'.repeat(64);
 test('cashier validates methods, integer cents and reference data before SQL', () => {
   const cash = { claim_token, method: 'CASH', amount_received_cents: 1000, reference: null };
   assert.equal(paymentInput(cash).amount_received_cents, 1000);
+  assert.equal(Object.hasOwn(paymentInput(cash), 'customer_id'), false);
+  assert.equal(paymentInput({ ...cash, customer_id: 37 }).customer_id, 37);
+  for (const customer_id of [null, '37', 0, 1.5, 4294967296]) {
+    assert.throws(() => paymentInput({ ...cash, customer_id }));
+  }
   for (const input of [{ ...cash, amount_received_cents: 1.1 }, { ...cash, reference: 'extra' }, { ...cash, method: 'OTHER' }, { ...cash, total_cents: 1 }]) assert.throws(() => paymentInput(input));
   const card = { claim_token, method: 'CARD', amount_received_cents: null, reference: null };
   assert.equal(paymentInput(card).reference, null);

@@ -1,6 +1,7 @@
 import { pricedCatalogQuery } from './catalog-pricing.js';
 import { priceCatalogPage } from './catalog-pricing.js';
 import { lockInventoryRow } from './inventory.js';
+import { detailFields } from './plant-details.js';
 import { sellableProductSql } from './product-preparation.js';
 
 export class ApiError extends Error {
@@ -41,7 +42,8 @@ export function validateProduct(value, partial = false) {
   object(value);
   const output = {};
   for (const [key, input] of Object.entries(value)) {
-    if (Object.hasOwn(fields, key)) output[key] = text(input, fields[key]);
+    if (['presentation_id','maximum_height_cm','special_care'].includes(key)) Object.assign(output,detailFields({[key]:input}));
+    else if (Object.hasOwn(fields, key)) output[key] = text(input, fields[key]);
     else if (key === 'category_id') {
       if (typeof input !== 'number') invalid();
       output[key] = positiveId(input);
@@ -192,6 +194,18 @@ export function createCatalog(db, context = null) {
     async update(id, data, resource = 'products') {
       const table = resource === 'categories' ? 'categories' : 'products';
       const { minimum_stock, ...stored } = data;
+      if(table==='products'&&stored.presentation_id!=null){
+        const [[p]]=await db.execute('SELECT label FROM commercial_presentations WHERE id=? LOCK IN SHARE MODE',[stored.presentation_id]);
+        if(!p)throw new ApiError(409,'REFERENCE_CONFLICT');
+        const [[old]]=await db.execute('SELECT p.common_name,c.label FROM products p LEFT JOIN commercial_presentations c ON c.id=p.presentation_id WHERE p.id=? FOR UPDATE',[id]);
+        if(!old)throw new ApiError(404,'NOT_FOUND');
+        const name=stored.common_name??old.common_name;
+        const cut=old.common_name.lastIndexOf(' · ');
+        const suffix=old.label?' · '+old.label:cut>=0?old.common_name.slice(cut):null;
+        const base=suffix&&name.endsWith(suffix)?name.slice(0,-suffix.length):name;
+        stored.common_name=(base.endsWith(' · '+p.label)?base:base+' · '+p.label).trim().replace(/\s+/g,' ');
+        if([...stored.common_name].length>160)throw new ApiError(400,'INVALID_INPUT');
+      }
       if (Object.hasOwn(data, 'minimum_stock')) {
         const [[existing]] = await db.execute('SELECT id FROM products WHERE id = ?', [id]);
         if (!existing) throw new ApiError(404, 'NOT_FOUND');

@@ -149,6 +149,24 @@ test('Caja still quotes and charges legacy products once; pending products canno
 const publish=(d,body={},person='manager',k=key())=>call(`cataloging/${d.id}/publish`,'POST',{
   revision:d.revision,fields:{...fields(),internal_code:''},price_cents:12500,initial_quantity:7,...body,
 },person,k);
+test('multiline description survives draft save, reopen and publication without inventory changes',async()=>{
+  const description='Primera línea de identificación\nSegunda línea de cuidados';
+  const draft=(await create()).data;
+  const saved=await edit(draft,'SAVE',{...fields(),internal_code:'MULTI-'+key().slice(0,12),description:description.replace(/\n/g,'\r\n')});
+  assert.equal(saved.status,200,JSON.stringify(saved.data));
+  const reopened=await call(`cataloging/${draft.id}`);
+  assert.equal(reopened.data.fields.description,description);
+  const confirmed=await call('plants/confirm','POST',{target:'draft',id:draft.id,revision:reopened.data.revision,
+    fields:{...reopened.data.fields,approved_name:'Planta multilínea sintética'},price_cents:12500});
+  assert.equal(confirmed.status,200,JSON.stringify(confirmed.data));
+  const [[product]]=await admin.execute('SELECT description FROM products WHERE id=?',[confirmed.data.product_id]);
+  assert.ok(product.description.endsWith(description));
+  for(const table of ['inventory','inventory_movements']){
+    const [[row]]=await admin.execute(`SELECT COUNT(*) n FROM ${table} WHERE product_id=?`,[confirmed.data.product_id]);
+    assert.equal(Number(row.n),0);
+  }
+});
+
 test('unified confirmation publishes a ficha once without creating inventory or movements',async()=>{
   const draft=(await create()).data,k=key();
   const body={target:'draft',id:draft.id,revision:draft.revision,fields:{...fields(),internal_code:''},price_cents:12900};
@@ -518,4 +536,65 @@ test('failed history write rolls back initial stock and allows same registration
   assert.equal((await call('plants/confirm','POST',body,'manager',k)).status,200);
   await assert.rejects(pool.query("UPDATE plant_history SET reason='forbidden'"),e=>e.code==='ER_TABLEACCESS_DENIED_ERROR');
   await assert.rejects(pool.query('DELETE FROM plant_history'),e=>e.code==='ER_TABLEACCESS_DENIED_ERROR');
+});
+
+
+test('commercial options preserve distinct supplier codes, custom options converge and permissions apply',async()=>{
+ const listed=await call('plants/presentations');assert.equal(listed.status,200);
+ const labels=listed.data.items.map(p=>p.label);assert.ok(labels.includes('Bolsa B2'));assert.ok(labels.includes('Bolsa B02'));
+ assert.equal((await call('plants/presentations','POST',{label:'Synthetic   custom 5 l'},'cashier')).status,403);
+ const a=await call('plants/presentations','POST',{label:'Synthetic   custom 5 l'}),b=await call('plants/presentations','POST',{label:'synthetic custom 5 L'});
+ assert.equal(a.status,200);assert.equal(a.data.item.id,b.data.item.id);
+ const short=(await call('plants/presentations','POST',{label:'b2'})).data.item;assert.equal(short.id,listed.data.items.find(p=>p.label==='Bolsa B2').id);
+ assert.notEqual(short.id,listed.data.items.find(p=>p.label==='Bolsa B02').id);
+ assert.equal((await call('plants/details?ids=1,1')).status,400);
+});
+
+test('details persist across drafts, publish, editable products and public projection without business mutations',async()=>{
+ const options=(await call('plants/presentations')).data.items;
+ const presentation_id=options.find(p=>p.label==='Bolsa B2').id;
+ const d=(await create()).data;
+ const f={approved_name:'Especie sintética integral',presentation:'Bolsa B2',presentation_id,category_id:category,scientific_name:'Synthetic species',light_type:'Sombra',watering_advice:'Cada 7 días',recommended_climate:'Templado',maximum_height_cm:125.5,special_care:'No encharcar'};
+ const saved=await edit(d,'SAVE',f);assert.equal(saved.status,200);
+ assert.equal((await call(`cataloging/${d.id}`)).data.fields.maximum_height_cm,125.5);
+ const k=key(),payload={target:'draft',id:d.id,revision:saved.data.revision,fields:f,price_cents:12345,initial_quantity:0};
+ const result=await call('plants/confirm','POST',payload,'manager',k);assert.equal(result.status,200);
+ assert.deepEqual((await call('plants/confirm','POST',payload,'manager',k)).data,result.data);
+ const id=result.data.product_id;
+ await admin.execute('UPDATE branches SET inventory_enabled=1,inventory_activated_at=UTC_TIMESTAMP(6),inventory_activated_by=1 WHERE id=1');
+ const pub=await fetch(origin+`/api/v1/plants/details?ids=${id}`);const details=(await pub.json()).items[0];
+ assert.equal(details.presentation,'Bolsa B2');assert.equal(details.maximum_height_cm,125.5);assert.equal(details.special_care,'No encharcar');
+ assert.equal(details.availability,'UNAVAILABLE');
+ await admin.execute('UPDATE branches SET inventory_enabled=0,inventory_activated_at=NULL,inventory_activated_by=NULL WHERE id=1');
+ assert.equal((await call(`plants/details?ids=${id}`)).data.items[0].availability,'UNKNOWN');
+ await admin.execute('UPDATE branches SET inventory_enabled=1,inventory_activated_at=UTC_TIMESTAMP(6),inventory_activated_by=1 WHERE id=1');
+ const receipt=await call('inventory/receptions','POST',{product_id:id,quantity:'2',notes:'Entrada sintética'},'owner');assert.equal(receipt.status,201);
+ assert.equal((await call(`plants/details?ids=${id}`)).data.items[0].availability,'AVAILABLE_IN_BRANCH');
+ const [[other]]=await admin.execute('SELECT COUNT(*) n FROM inventory WHERE branch_id=2 AND product_id=?',[id]);assert.equal(Number(other.n),0);
+
+ const [stockBefore]=await admin.query('SELECT * FROM inventory ORDER BY id');const [salesBefore]=await admin.query('SELECT * FROM sale_items ORDER BY id');const [purchasesBefore]=await admin.query('SELECT * FROM supplier_purchase_items ORDER BY id');
+ const rev=(await call(`products/${id}/edit-version`)).data.revision;
+ const changed=await call(`products/${id}`,'PATCH',{presentation_id:options.find(p=>p.label==='Maceta M6').id,price_cents:19999,light_type:'Luz indirecta',maximum_height_cm:null,special_care:'Texto personalizado'},'manager',key(),{'If-Match':`"${rev}"`});
+ assert.equal(changed.status,200);
+ const current=(await call(`plants/details?ids=${id}`)).data.items[0];assert.equal(current.presentation,'Maceta M6');assert.equal(current.maximum_height_cm,null);
+ assert.deepEqual((await admin.query('SELECT * FROM inventory ORDER BY id'))[0],stockBefore);assert.deepEqual((await admin.query('SELECT * FROM sale_items ORDER BY id'))[0],salesBefore);assert.deepEqual((await admin.query('SELECT * FROM supplier_purchase_items ORDER BY id'))[0],purchasesBefore);
+ const [[audit]]=await admin.execute('SELECT after_values FROM plant_history WHERE product_id=? ORDER BY id DESC LIMIT 1',[id]);assert.ok(JSON.stringify(audit.after_values).includes('Texto personalizado'));
+ const dup=(await create()).data;
+ const duplicate=await call('plants/confirm','POST',{target:'draft',id:dup.id,revision:dup.revision,fields:{...f,presentation_id:current.presentation_id,approved_name:'  Especie   sintética integral  '},price_cents:15000,initial_quantity:1});
+ assert.equal(duplicate.status,409);
+ const [[count]]=await admin.execute('SELECT COUNT(*) n FROM products WHERE presentation_id=? AND common_name LIKE ?',[current.presentation_id,'Especie sintética integral%']);assert.equal(Number(count.n),1);
+ assert.equal((await call(`products/${id}`,'PATCH',{presentation_id:4294967295},'manager')).status,409);
+});
+
+
+test('explicit presentation edit on a historical product replaces only its commercial suffix',async()=>{
+ const option=(await call('plants/presentations')).data.items.find(p=>p.label==='Bolsa B2');
+ await admin.execute("UPDATE products SET common_name='Especie histórica sintética · M06' WHERE id=1");
+ const [stock]=await admin.query('SELECT * FROM inventory WHERE product_id=1 ORDER BY id');
+ const [[before]]=await admin.execute('SELECT internal_code,barcode FROM products WHERE id=1');
+ assert.equal((await call('products/1','PATCH',{presentation_id:option.id},'cashier')).status,403);
+ const changed=await call('products/1','PATCH',{presentation_id:option.id});assert.equal(changed.status,200);
+ const [[after]]=await admin.execute('SELECT common_name,internal_code,barcode FROM products WHERE id=1');
+ assert.equal(after.common_name,'Especie histórica sintética · Bolsa B2');assert.equal(after.internal_code,before.internal_code);assert.equal(after.barcode,before.barcode);
+ assert.deepEqual((await admin.query('SELECT * FROM inventory WHERE product_id=1 ORDER BY id'))[0],stock);
 });

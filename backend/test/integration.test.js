@@ -14,6 +14,7 @@ import { createImageStore } from '../src/images.js';
 import { createWebOrders } from '../src/web-orders.js';
 import { createOrderAdmin } from '../src/web-order-admin.js';
 import { readFile } from 'node:fs/promises';
+import { asLegacyFixture, clearFixturePlantHistory } from './helpers/legacy-fixtures.js';
 
 const base = process.env.API_URL;
 if (base !== 'http://api:3001' || process.env.DB_HOST !== 'db' || process.env.DB_NAME !== 'vivero') {
@@ -82,6 +83,8 @@ test('MariaDB/API catalog CRUD, pagination, validation and soft deletion', async
     assert.equal(product.status, 201);
     const id = product.data.id;
     products.push(id);
+    assert.equal((await db.execute('SELECT preparation_mode FROM products WHERE id=?',[id]))[0][0].preparation_mode,'PENDING');
+    await asLegacyFixture(db,id); // Remaining assertions exercise the historical public catalog contract.
     assert.equal((await request('/api/v1/products', 'POST', input)).status, 409);
     assert.equal((await request(`/api/v1/products/${id}`, 'PATCH', { price_cents: 14000 })).status, 200);
     // An unchanged update must not incorrectly return 404.
@@ -114,6 +117,7 @@ test('MariaDB/API catalog CRUD, pagination, validation and soft deletion', async
     const second = await request('/api/v1/products', 'POST', { ...input, internal_code: `TEST2-${suffix}` });
     assert.equal(second.status, 201);
     products.push(second.data.id);
+    await asLegacyFixture(db,second.data.id);
     const filtered = `/api/v1/products?category_id=${categoryId}&search=PLANTA&limit=1`;
     const filteredFirst = await request(filtered, 'GET', undefined, false);
     assert.equal(filteredFirst.status, 200);
@@ -162,6 +166,7 @@ test('MariaDB/API catalog CRUD, pagination, validation and soft deletion', async
   } finally {
     for (const id of products) {
       await db.execute('DELETE FROM inventory WHERE product_id = ?', [id]);
+      await clearFixturePlantHistory(db,id);
       await db.execute('DELETE FROM products WHERE id = ?', [id]);
     }
     if (categoryId) await db.execute('DELETE FROM categories WHERE id = ?', [categoryId]);
@@ -190,6 +195,7 @@ test('image HTTP lifecycle, authorization, primary concurrency, visibility and l
     const created = await request('/api/v1/products', 'POST', { internal_code: `IMG-${suffix}`, common_name: 'Imagen sintetica', category_id: imageCategoryId, price_cents: 100 });
     assert.equal(created.status, 201);
     productId = created.data.id;
+    await asLegacyFixture(db,productId);
     assert.equal((await upload(png, 'image/png', '')).status, 401);
     await db.execute("UPDATE users SET role_id = (SELECT id FROM roles WHERE name = 'SALES') WHERE id = ?", [owner.id]);
     assert.equal((await upload()).status, 403);
@@ -246,6 +252,7 @@ test('image HTTP lifecycle, authorization, primary concurrency, visibility and l
   } finally {
     if (productId) {
       await db.execute('DELETE FROM product_images WHERE product_id = ?', [productId]);
+      await clearFixturePlantHistory(db,productId);
       await db.execute('DELETE FROM products WHERE id = ?', [productId]);
     }
     if (imageCategoryId) await db.execute('DELETE FROM categories WHERE id = ?', [imageCategoryId]);
@@ -279,6 +286,7 @@ test('promotions: atomic administration, exact SQL pricing, scope, UTC boundarie
       const response = await request('/api/v1/products', 'POST', { internal_code: `PROMO-${suffix}-${products.length}`, common_name: 'Precio sintetico', category_id: 1, price_cents: price });
       assert.equal(response.status, 201);
       products.push(response.data.id);
+      await asLegacyFixture(db,response.data.id);
     }
     const [small, regular, large] = products;
     const input = { ...basePromotion, product_ids: [small] };
@@ -357,7 +365,7 @@ test('promotions: atomic administration, exact SQL pricing, scope, UTC boundarie
       await db.execute('DELETE FROM promotion_products WHERE promotion_id = ?', [id]);
       await db.execute('DELETE FROM promotions WHERE id = ?', [id]);
     }
-    for (const id of products) await db.execute('DELETE FROM products WHERE id = ?', [id]);
+    for (const id of products) { await clearFixturePlantHistory(db,id); await db.execute('DELETE FROM products WHERE id = ?', [id]); }
     await deleteUser(db, actor);
     await db.end();
   }
@@ -436,7 +444,7 @@ test('catalog import: read-only preview, repeatable mappings, conflict detection
   } finally {
     await db.execute('DELETE FROM catalog_product_sources WHERE source_key = ?', [source]);
     await db.execute('DELETE FROM catalog_category_sources WHERE source_key = ?', [source]);
-    if (productId) await db.execute('DELETE FROM products WHERE id = ?', [productId]);
+    if (productId) { await clearFixturePlantHistory(db,productId); await db.execute('DELETE FROM products WHERE id = ?', [productId]); }
     if (categoryId) await db.execute('DELETE FROM categories WHERE id = ?', [categoryId]);
     await db.end();
   }
@@ -466,6 +474,7 @@ test('promotion imports preserve UUID tie order across batches, microseconds, se
     assert.equal(absent.items[0].code, 'PRODUCT_MAPPING_REQUIRED');
     const imported = await importCatalog(db, catalog, { apply: true });
     [categoryId, productId] = imported.items.map(item => item.target_id);
+    await asLegacyFixture(db,productId);
     const before = await state();
     assert.equal((await importPromotions(db, high)).items[0].action, 'create');
     assert.deepEqual(await state(), before);
@@ -539,7 +548,7 @@ test('promotion imports preserve UUID tie order across batches, microseconds, se
     }
     await db.execute('DELETE FROM catalog_product_sources WHERE source_key = ?', [source]);
     await db.execute('DELETE FROM catalog_category_sources WHERE source_key = ?', [source]);
-    if (productId) await db.execute('DELETE FROM products WHERE id = ?', [productId]);
+    if (productId) { await clearFixturePlantHistory(db,productId); await db.execute('DELETE FROM products WHERE id = ?', [productId]); }
     if (categoryId) await db.execute('DELETE FROM categories WHERE id = ?', [categoryId]);
     await deleteUser(db, actor);
     await db.end();
@@ -604,6 +613,7 @@ test('image import reconciles files, preserves IDs and rolls back SQL without de
       await db.execute('DELETE FROM catalog_image_sources WHERE source_key = ?', [input.source_key]);
       await db.execute('DELETE FROM product_images WHERE product_id = ?', [productId]);
       await db.execute('DELETE FROM catalog_product_sources WHERE source_key = ?', [input.source_key]);
+      await clearFixturePlantHistory(db,productId);
       await db.execute('DELETE FROM products WHERE id = ?', [productId]);
       await db.execute('DELETE FROM catalog_category_sources WHERE source_key = ?', [input.source_key]);
       await db.execute('DELETE FROM categories WHERE id = ?', [categoryId]);
@@ -630,6 +640,7 @@ test('web orders quote server prices, serialize retries, recover receipts and ro
     [ { insertId: branchId } ] = await db.execute('INSERT INTO branches (code, name) VALUES (?, ?)', [`WO-${suffix}`, 'Sucursal sintetica']);
     [ { insertId: categoryId } ] = await db.execute('INSERT INTO categories (name) VALUES (?)', [`WO-${suffix}`]);
     [ { insertId: productId } ] = await db.execute('INSERT INTO products (internal_code, common_name, category_id, price_cents) VALUES (?, ?, ?, 105)', [`WO-${suffix}`, 'Producto sintetico', categoryId]);
+    await asLegacyFixture(db,productId);
     [ { insertId: promoId } ] = await db.execute("INSERT INTO promotions (name, scope, promo_type, percentage_bps) VALUES ('Demo pedido', 'SELECTED_PRODUCTS', 'PERCENTAGE', 1000)");
     await db.execute('INSERT INTO promotion_products (promotion_id, product_id) VALUES (?, ?)', [promoId, productId]);
     const quoteInput = { branch_id: branchId, items: [{ product_id: productId, quantity: 3 }] };
@@ -783,7 +794,7 @@ test('web orders quote server prices, serialize retries, recover receipts and ro
       await db.execute('DELETE FROM web_orders WHERE branch_id = ?', [branchId]);
     }
     if (promoId) { await db.execute('DELETE FROM promotion_products WHERE promotion_id = ?', [promoId]); await db.execute('DELETE FROM promotions WHERE id = ?', [promoId]); }
-    if (productId) await db.execute('DELETE FROM products WHERE id = ?', [productId]);
+    if (productId) { await clearFixturePlantHistory(db,productId); await db.execute('DELETE FROM products WHERE id = ?', [productId]); }
     if (categoryId) await db.execute('DELETE FROM categories WHERE id = ?', [categoryId]);
     await deleteUser(db, orderManager);
     if (branchId) await db.execute('DELETE FROM branches WHERE id = ?', [branchId]);
@@ -796,7 +807,7 @@ test('schema enforces foreign keys, money, uniqueness and runtime least privileg
   const runtime = await mysql.createConnection({ ...options, user: 'catalog_api', password: process.env.CATALOG_DB_PASSWORD });
   try {
     const [tables] = await db.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'vivero'");
-    assert.equal(tables.length, 61); // Canonical schema through migration 032.
+    assert.equal(tables.length, 70); // Canonical schema through migration 042.
     const [[migration]] = await db.execute("SELECT COUNT(*) AS n FROM schema_migrations WHERE version='030_purchase_draft_retirement'");
     assert.equal(Number(migration.n), 1);
     await assert.rejects(runtime.execute('DELETE FROM payment_attempt_retirements WHERE id = 0'), { code: 'ER_TABLEACCESS_DENIED_ERROR' });
@@ -816,7 +827,7 @@ test('schema enforces foreign keys, money, uniqueness and runtime least privileg
     await assert.rejects(runtime.execute('DELETE FROM product_images WHERE id = 0'), { code: 'ER_TABLEACCESS_DENIED_ERROR' });
     await assert.rejects(runtime.execute('DELETE FROM promotions WHERE id = 0'), { code: 'ER_TABLEACCESS_DENIED_ERROR' });
     await assert.rejects(runtime.execute('SELECT * FROM catalog_category_sources'), { code: 'ER_TABLEACCESS_DENIED_ERROR' });
-    await assert.rejects(runtime.execute('SELECT * FROM catalog_product_sources'), { code: 'ER_TABLEACCESS_DENIED_ERROR' });
+    await assert.rejects(runtime.execute('SELECT * FROM catalog_product_sources'), { code: 'ER_COLUMNACCESS_DENIED_ERROR' });
     await runtime.execute('SELECT promotion_id, source_id FROM catalog_promotion_sources LIMIT 1');
     await assert.rejects(runtime.execute('SELECT source_hash FROM catalog_promotion_sources'), { code: 'ER_COLUMNACCESS_DENIED_ERROR' });
     await assert.rejects(runtime.execute('UPDATE catalog_promotion_sources SET source_id = source_id WHERE id = 0'), { code: 'ER_TABLEACCESS_DENIED_ERROR' });

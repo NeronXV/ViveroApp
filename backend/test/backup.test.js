@@ -150,3 +150,34 @@ test('restore accepts only the pristine migration 031 counter and still rejects 
     }
   }
 });
+
+test('restore recognizes the exact 042 presentation seed and refuses custom or changed reference data', async t => {
+  const f=await fixture(t), directory=await backup(f.options,f.run);
+  for(const scenario of ['pristine','custom','modified','occupied']){
+    let imported=false;
+    const run=async(args,_output,input)=>{
+      if(args[0]==='context')return JSON.stringify('unix:///var/run/docker.sock');
+      const op=args[args.indexOf('-p')+2];
+      if(op==='ps')return 'db';
+      if(op==='exec'&&args.at(-1).includes('information_schema'))return 'users\nsales\nroles\nschema_migrations\ncommercial_presentations';
+      if(op==='exec'&&args.at(-1).includes('SHA2(GROUP_CONCAT')){
+        assert.match(args.at(-1),/SUM\(created_by IS NOT NULL\)=0/);
+        assert.match(args.at(-1),/ORDER BY id/);
+        return ['pristine','occupied'].includes(scenario)?'1':'0';
+      }
+      if(op==='exec'&&args.at(-1).startsWith('SELECT ')){
+        assert.ok(!args.at(-1).includes('FROM commercial_presentations'));
+        return scenario==='occupied'?'1':'0';
+      }
+      if(args.includes('-tzf'))return './';
+      if(args.includes('-tvzf'))return 'drwx------ 0/0 0 2026-10-02 00:00 ./';
+      if(op==='exec'&&input)imported=true;
+      return '';
+    };
+    if(scenario==='pristine'){
+      assert.deepEqual(await restore({...f.options,directory,acknowledged:true},run),{restored_files:2});assert.equal(imported,true);
+    }else{
+      await assert.rejects(restore({...f.options,directory,acknowledged:true},run),/TARGET_CONTAINS_DATA/);assert.equal(imported,false);
+    }
+  }
+});

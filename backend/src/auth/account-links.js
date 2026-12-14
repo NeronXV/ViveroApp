@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { ApiError } from '../catalog.js';
 import { hashPassword, normalizeEmail, validateCredentials } from './password.js';
-import { consumeLoginBudget, requireCapabilities, sessionDigest, transaction } from './service.js';
+import { requireCapabilities, sessionDigest, transaction } from './service.js';
 
 export function accountLinkInput(value, invite = false) {
   const keys = invite ? ['email', 'name'] : ['email'];
@@ -18,7 +18,6 @@ export function accountLinkPassword(value) {
 }
 export function createAccountLinks(db, mailer) {
   let hashing = 0;
-  let pendingMail = 0;
   function configured() { if (!mailer) throw new ApiError(503, 'MAIL_UNAVAILABLE'); }
   async function issue(connection, user, purpose) {
     const token = randomBytes(32).toString('base64url');
@@ -28,23 +27,6 @@ export function createAccountLinks(db, mailer) {
   }
   async function deliver(message) { if (message) await mailer(message); }
   return {
-    async request(input, address) {
-      configured();
-      await consumeLoginBudget(db, `recovery:${input.email}`, `recovery:${address}`);
-      if (pendingMail >= 32) throw new ApiError(503, 'MAIL_UNAVAILABLE');
-      pendingMail++;
-      let message;
-      try { message = await transaction(db, async connection => {
-        const [[user]] = await connection.execute('SELECT id,email,is_active,password_hash FROM users WHERE email=? FOR UPDATE', [input.email]);
-        return user?.is_active && user.password_hash ? issue(connection, user, 'RESET') : null;
-      }); } catch (error) { pendingMail--; throw error; }
-      // A timeout can mean delivery succeeded. Retain the link; another request
-      // replaces it. Public responses do not disclose account/delivery status.
-      // Never wait for the provider in this public response: its latency would
-      // otherwise reveal whether the address belongs to a known account.
-      void deliver(message).catch(() => {}).finally(() => { pendingMail--; });
-      return { accepted: true };
-    },
     async invite(connection, context, input) {
       configured();
       requireCapabilities(context, ['MANAGE_USERS']);
@@ -61,16 +43,16 @@ export function createAccountLinks(db, mailer) {
     deliver,
     async complete(input) {
       const digest = sessionDigest(input.token);
-      const [[candidate]] = await db.execute('SELECT user_id FROM account_links WHERE token_hash=? AND expires_at>UTC_TIMESTAMP(6)', [digest]);
+      const [[candidate]] = await db.execute("SELECT user_id FROM account_links WHERE token_hash=? AND purpose='INVITE' AND expires_at>UTC_TIMESTAMP(6)", [digest]);
       if (!candidate) throw new ApiError(400, 'LINK_INVALID');
       if (hashing >= 2) throw new ApiError(429, 'LOGIN_RATE_LIMITED');
       hashing++;
       try {
         const passwordHash = await hashPassword(input.password);
         return await transaction(db, async connection => {
-          const [[user]] = await connection.execute('SELECT id,is_active FROM users WHERE id=? FOR UPDATE', [candidate.user_id]);
-          const [[link]] = await connection.execute('SELECT id FROM account_links WHERE user_id=? AND token_hash=? AND expires_at>UTC_TIMESTAMP(6) FOR UPDATE', [candidate.user_id, digest]);
-          if (!user?.is_active || !link) throw new ApiError(400, 'LINK_INVALID');
+          const [[user]] = await connection.execute('SELECT id,is_active,password_hash,role_id,branch_id FROM users WHERE id=? FOR UPDATE', [candidate.user_id]);
+          const [[link]] = await connection.execute("SELECT id FROM account_links WHERE user_id=? AND token_hash=? AND purpose='INVITE' AND expires_at>UTC_TIMESTAMP(6) FOR UPDATE", [candidate.user_id, digest]);
+          if (!user?.is_active || user.password_hash || user.role_id || user.branch_id || !link) throw new ApiError(400, 'LINK_INVALID');
           await connection.execute('UPDATE users SET password_hash=? WHERE id=?', [passwordHash, user.id]);
           await connection.execute("INSERT INTO administration_changes(actor_id,user_id,action,new_value) VALUES(?,?,'USER_PASSWORD',?)", [user.id, user.id, JSON.stringify({ recovery: true, sessions_revoked: true })]);
           return { password_changed: true };

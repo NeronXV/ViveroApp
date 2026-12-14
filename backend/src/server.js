@@ -2,7 +2,7 @@ import mysql from 'mysql2/promise';
 import { createApp } from './app.js';
 import { createImageStore } from './images.js';
 import { browserOrigin } from './browser-origin.js';
-import { createAccountMailer, createResendSender } from './auth/mail.js';
+import { createAccountMailer, createCustomerMailer, createResendSender } from './auth/mail.js';
 
 for (const key of ['DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASSWORD']) {
   if (!process.env[key] || process.env[key].startsWith('replace-with-')) throw new Error(`Configure ${key}`);
@@ -29,8 +29,10 @@ const webOrigin = browserOrigin(process.env.WEB_ORIGIN, process.env.NODE_ENV ===
 const webOriginAliases = (process.env.WEB_ORIGIN_ALIASES ?? '').split(',').filter(Boolean)
   .map(value => browserOrigin(value, process.env.NODE_ENV === 'development'));
 const accountMailer = createAccountMailer({ apiKey: process.env.RESEND_API_KEY, from: process.env.ACCOUNT_MAIL_FROM, origin: webOrigin });
-const newsletterConfig = { send: createResendSender({ apiKey: process.env.RESEND_API_KEY }), from: process.env.NEWSLETTER_FROM, origin: webOrigin, linkKey: process.env.NEWSLETTER_LINK_KEY };
-const server = createApp({ db, imageStore, webOrigin, webOriginAliases, accountMailer, newsletterConfig });
+const sendMail = createResendSender({ apiKey: process.env.RESEND_API_KEY });
+const customerMailer = createCustomerMailer({ send: sendMail, from: process.env.ACCOUNT_MAIL_FROM });
+const newsletterConfig = { send: sendMail, from: process.env.NEWSLETTER_FROM, origin: webOrigin, linkKey: process.env.NEWSLETTER_LINK_KEY };
+const server = createApp({ db, imageStore, webOrigin, webOriginAliases, accountMailer, customerMailer, newsletterConfig, recoveryKey: process.env.PASSWORD_RECOVERY_KEY });
 server.listen(port, '0.0.0.0', () => console.log(`Vivero API listening on port ${port}`));
 let stopping = false;
 function stop() {

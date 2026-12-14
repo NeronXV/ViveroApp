@@ -5,6 +5,14 @@ import { prepareCatalogingDrafts, parseCsv } from '../scripts/prepare-cataloging
 import { validateDraftManifest } from '../scripts/cataloging-import.js';
 
 const context={access_state:'ACTIVE',user:{id:1},role:{name:'MANAGER'},branch:{id:2,is_active:true},capabilities:['MANAGE_PRODUCTS']};
+test('draft descriptions accept line breaks without accepting other controls or weakening single-line fields',()=>{
+  assert.deepEqual(catalogingFields({description:'  Primera línea\r\nSegunda línea\nTercera línea  '}),
+    {description:'Primera línea\nSegunda línea\nTercera línea'});
+  for(const value of ['Nulo\0','Tab\t','Escape\u001b','DEL\u007f','CR\rsolo','\ud800','x'.repeat(2001)])
+    assert.throws(()=>catalogingFields({description:value}),{status:400,code:'CATALOGING_INPUT_INVALID'});
+  for(const field of ['approved_name','internal_code','presentation','scientific_name','barcode'])
+    assert.throws(()=>catalogingFields({[field]:'Primera\nSegunda'}),{status:400});
+});
 test('draft fields cannot inject price, stock, activation or provenance approval',()=>{
   assert.deepEqual(catalogingFields({presentation:'M06',category_id:null}),{presentation:'M06',category_id:null});
   for(const key of ['price_cents','quantity','is_active','preparation_mode','source_evidence'])assert.throws(()=>catalogingFields({[key]:1}));

@@ -1,3 +1,4 @@
+import { asLegacyFixture } from './helpers/legacy-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
@@ -16,6 +17,7 @@ test('cashier SQL/HTTP: exclusive claims, expiry, release, all methods, concurre
     [otherBranch] = await db.execute('INSERT INTO branches (code, name) VALUES (?, ?)', [`OTHER-${suffix}`, 'Otra sucursal sintetica']);
     [category] = await db.execute('INSERT INTO categories (name) VALUES (?)', [`CASH-${suffix}`]);
     [product] = await db.execute('INSERT INTO products (internal_code, common_name, category_id, price_cents) VALUES (?, ?, ?, 1000)', [`CASH-${suffix}`, 'Planta sintetica', category.insertId]);
+    await asLegacyFixture(db, product.insertId); // Historical-product fixture; new products remain PENDING by default.
     async function user(role, branchId = branch.insertId) {
       const token = randomBytes(32).toString('base64url');
       const [row] = await db.execute('INSERT INTO users (email, full_name, role_id, branch_id, is_active) VALUES (?, ?, (SELECT id FROM roles WHERE name = ?), ?, 1)', [`cash-${suffix}-${users.length}@example.invalid`, 'Persona sintetica', role, branchId]);

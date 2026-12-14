@@ -6,20 +6,25 @@ import { createProductPreparation } from './product-preparation.js';
 import { requireDirectInventory } from './inventory-policy.js';
 import { plantSnapshot, recordPlantHistory } from './plant-history.js';
 
+import { detailFields, detailKeys, resolvePresentation } from './plant-details.js';
 const fail = (status, code) => { throw new ApiError(status, code); };
 const hash = v => createHash('sha256').update(JSON.stringify(v)).digest();
 const json = v => typeof v === 'string' ? JSON.parse(v) : v;
 const object = v => { if (!v || typeof v !== 'object' || Array.isArray(v)) fail(400, 'CATALOGING_INPUT_INVALID'); return v; };
-const text = (v, max) => {
-  if (typeof v !== 'string' || !v.isWellFormed() || [...v].length > max || /[\u0000-\u001f\u007f]/u.test(v)) fail(400, 'CATALOGING_INPUT_INVALID');
-  return v.trim();
+const text = (v, max, multiline = false) => {
+  if (typeof v !== 'string' || !v.isWellFormed()) fail(400, 'CATALOGING_INPUT_INVALID');
+  const normalized = multiline ? v.replace(/\r\n/g, '\n') : v;
+  const controls = multiline ? /[\u0000-\u0009\u000b-\u001f\u007f]/u : /[\u0000-\u001f\u007f]/u;
+  if ([...normalized].length > max || controls.test(normalized)) fail(400, 'CATALOGING_INPUT_INVALID');
+  return normalized.trim();
 };
 export function catalogingFields(value) {
   object(value);
   const limits = { approved_name: 160, presentation: 120, internal_code: 40, scientific_name: 160, description: 2000, barcode: 128 };
   const result = {};
   for (const [k,v] of Object.entries(value)) {
-    if (k === 'category_id') result[k] = v === null ? null : positiveId(v);
+    if (detailKeys.includes(k)) Object.assign(result,detailFields({[k]:v}));
+    else if (k === 'category_id') result[k] = v === null ? null : positiveId(v);
     else if (k === 'suggested_price_cents') {
       if (v !== null && (!Number.isSafeInteger(v) || v < 0)) fail(400, 'CATALOGING_INPUT_INVALID');
       result[k] = v;
@@ -28,7 +33,7 @@ export function catalogingFields(value) {
       if (v !== null && (!Number.isSafeInteger(v) || v < 0)) fail(400, 'CATALOGING_INPUT_INVALID');
       result[k] = v;
     }
-    else if (Object.hasOwn(limits, k)) result[k] = text(v, limits[k]);
+    else if (Object.hasOwn(limits, k)) result[k] = text(v, limits[k], k === 'description');
     else fail(400, 'CATALOGING_INPUT_INVALID');
   }
   return result;
@@ -76,7 +81,7 @@ export function plantConfirmationInput(value) {
   const fields=value.target==='draft' ? catalogingFields(value.fields) : validateProduct(value.fields,true);
   if(Object.hasOwn(value,'initial_quantity') && (value.target!=='draft'||Object.hasOwn(value,'product_id')||!Number.isSafeInteger(value.initial_quantity)||value.initial_quantity<0||value.initial_quantity>1000000||value.price_cents<=0))fail(400,'CATALOGING_INPUT_INVALID');
   if (value.target==='draft' && Object.hasOwn(fields,'initial_quantity')) fail(400,'CATALOGING_INPUT_INVALID');
-  if (value.target==='product' && Object.keys(fields).some(k => !['common_name','category_id','description','scientific_name','light_type','watering_advice'].includes(k))) fail(400,'CATALOGING_INPUT_INVALID');
+  if (value.target==='product' && Object.keys(fields).some(k => !['common_name','category_id','description','scientific_name',...detailKeys].includes(k))) fail(400,'CATALOGING_INPUT_INVALID');
   return {target:value.target,id,revision:value.revision,fields,price_cents:value.price_cents,
     ...(Object.hasOwn(value,'initial_quantity')?{initial_quantity:value.initial_quantity}:{}),
     ...(Object.hasOwn(value,'product_id') ? {product_id:positiveId(value.product_id)} : {})};
@@ -155,6 +160,7 @@ export function createCataloging(db, context) {
       return { items:rows.slice(0,q.limit).map(serialize),next_after_id:rows.length>q.limit ? rows[q.limit-1].id : null };
     },
     async create(input,key) {
+      await resolvePresentation(db,input.fields,context);
       const fingerprint = hash(['create',input]);
       const previous = await replay(key,fingerprint); if (previous) return previous;
       const [r] = await db.execute('INSERT INTO cataloging_drafts(original_name,fields,created_by,updated_by) VALUES(?,?,?,?)',
@@ -162,6 +168,7 @@ export function createCataloging(db, context) {
       return record(r.insertId,key,fingerprint);
     },
     async update(id,input,key) {
+      await resolvePresentation(db,input.fields,context);
       const fingerprint = hash(['update',id,input]);
       const current = await row(id);
       const previous = await replay(key,fingerprint); if (previous) return previous;
@@ -194,6 +201,7 @@ export function createCataloging(db, context) {
         const keys=Object.keys(data);
         const [p]=await db.execute(`INSERT INTO products(${keys.join(',')},preparation_mode) VALUES(${keys.map(()=>'?').join(',')},'PENDING')`,Object.values(data));
         productId=p.insertId; status='PREPARED';
+        const details=detailFields(f);if(Object.keys(details).length)await createCatalog(db,context).update(productId,details);
         if (current.image_key) {
           const info=json(current.image_info);
           await db.execute('INSERT INTO product_images(product_id,storage_key,width,height,byte_size,is_primary,alt_text) VALUES(?,?,?,?,?,1,?)',
@@ -226,6 +234,7 @@ export function createCataloging(db, context) {
       if (current.source_key === 'supplier_purchase_item') fail(409, 'CATALOGING_USE_CONFIRM');
 
       const f = { ...json(current.fields), ...(input.fields ?? {}) };
+      await resolvePresentation(db,f,context);
       if (!f.approved_name || !f.presentation || !f.category_id) fail(400, 'CATALOGING_INCOMPLETE');
       if (!f.internal_code || !f.internal_code.trim()) {
         f.internal_code = await generateSku(db, id);
@@ -257,6 +266,7 @@ export function createCataloging(db, context) {
         Object.values(data)
       );
       const productId = p.insertId;
+      const details=detailFields(f);if(Object.keys(details).length)await createCatalog(db,context).update(productId,details);
 
       if (current.image_key) {
         const info = json(current.image_info);
@@ -346,6 +356,8 @@ export function createCataloging(db, context) {
       const [[category]]=await db.execute('SELECT id FROM categories WHERE id=? AND is_active=1 LOCK IN SHARE MODE',[f.category_id]);
       if(!category)fail(409,'REFERENCE_CONFLICT');
       let productId=input.product_id, status='LINKED', priceCents=input.price_cents;
+      await resolvePresentation(db,f,context);
+      f.approved_name=f.approved_name.trim().replace(/\s+/g,' ');
       const name=`${f.approved_name} · ${f.presentation}`;
       if(productId){
         const [[existing]]=await db.execute('SELECT id,internal_code,price_cents FROM products WHERE id=? FOR UPDATE',[productId]);
@@ -364,6 +376,8 @@ export function createCataloging(db, context) {
         const [p]=await db.execute(`INSERT INTO products(${keys.join(',')},preparation_mode) VALUES(${keys.map(()=>'?').join(',')},'PENDING')`,Object.values(data));
         productId=p.insertId;status='PREPARED';
       }
+      const details=detailFields(f);
+      if(Object.keys(details).length)await createCatalog(db,context).update(productId,details);
       if(current.image_key){
         const info=json(current.image_info);
         if(input.product_id)await db.execute('UPDATE product_images SET is_primary=0 WHERE product_id=? AND is_primary=1',[productId]);

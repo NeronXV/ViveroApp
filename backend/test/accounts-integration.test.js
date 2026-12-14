@@ -6,7 +6,7 @@ import { sessionDigest } from '../src/auth/service.js';
 
 if (process.env.API_URL !== 'http://api:3001' || process.env.DB_HOST !== 'db' || process.env.DB_NAME !== 'vivero') throw new Error('Accounts tests require isolated local Compose');
 
-test('staff accounts HTTP/SQL: creation, hierarchy, credentials, revocation and audit rollback', async () => {
+test('staff accounts HTTP/SQL: creation, hierarchy, credentials, disabled legacy reset and audit rollback', async () => {
   const db = await mysql.createConnection({ host: 'db', database: 'vivero', user: 'root', password: process.env.DB_PASSWORD });
   const suffix = randomBytes(6).toString('hex'), users = [], branches = [];
   let trigger = false;
@@ -50,27 +50,27 @@ test('staff accounts HTTP/SQL: creation, hierarchy, credentials, revocation and 
     assert.equal(signed.status, 200);
     const token = signed.data.access_token;
     assert.equal((await call('/api/v1/auth/me', undefined, token, 'GET')).status, 200);
-    assert.equal((await call(`${root}/${users[0]}/password`, { password: next }, admin)).status, 403);
-    assert.equal((await call(`${root}/${id}/password`, { password: next }, manager)).status, 403);
+    assert.equal((await call(`${root}/${users[0]}/password`, { password: next }, admin)).status, 410);
+    assert.equal((await call(`${root}/${id}/password`, { password: next }, manager)).status, 410);
     await db.query(`CREATE TRIGGER accounts_fail_${suffix} BEFORE INSERT ON administration_changes FOR EACH ROW SET NEW.new_value=IF(NEW.actor_id=${users[1]} AND NEW.action IN ('USER_CREATE','USER_PASSWORD'),NULL,NEW.new_value)`);
     trigger = true;
-    assert.equal((await call(`${root}/${id}/password`, { password: next }, admin)).status, 503);
+    assert.equal((await call(`${root}/${id}/password`, { password: next }, admin)).status, 410);
     assert.equal((await call('/api/v1/auth/me', undefined, token, 'GET')).status, 200);
     const failedEmail = `acc-${suffix}-failed@example.invalid`;
     assert.equal((await call(root, { ...input, email: failedEmail }, admin)).status, 503);
     const [[absent]] = await db.execute('SELECT COUNT(*) AS n FROM users WHERE email=?', [failedEmail]);
     assert.equal(Number(absent.n), 0);
     await db.query(`DROP TRIGGER accounts_fail_${suffix}`); trigger = false;
-    assert.equal((await call(`${root}/${id}/password`, { password: next }, admin)).status, 200);
-    assert.equal((await call('/api/v1/auth/me', undefined, token, 'GET')).status, 401);
-    assert.equal((await login(password)).status, 401);
-    assert.equal((await login(next)).status, 200);
+    assert.equal((await call(`${root}/${id}/password`, { password: next }, admin)).status, 410);
+    assert.equal((await call('/api/v1/auth/me', undefined, token, 'GET')).status, 200);
+    assert.equal((await login(password)).status, 200);
+    assert.equal((await login(next)).status, 401);
     const inactive = await call(root, { ...input, email: `acc-${suffix}-inactive@example.invalid`, is_active: false });
     assert.equal(inactive.status, 201); users.push(inactive.data.staff.id);
-    assert.equal((await call(`${root}/${inactive.data.staff.id}/password`, { password: next })).status, 200);
+    assert.equal((await call(`${root}/${inactive.data.staff.id}/password`, { password: next })).status, 410);
     assert.equal((await call('/api/v1/auth/login', { email: `acc-${suffix}-inactive@example.invalid`, password: next })).status, 401);
     const [audits] = await db.execute('SELECT action,previous_value,new_value FROM administration_changes WHERE user_id=? ORDER BY id', [id]);
-    assert.deepEqual(audits.map(a => a.action), ['USER_CREATE', 'USER_PASSWORD']);
+    assert.deepEqual(audits.map(a => a.action), ['USER_CREATE']);
     assert.ok(!JSON.stringify(audits).includes('password_hash'));
     assert.ok(!JSON.stringify(audits).includes(password));
     assert.ok(!JSON.stringify(audits).includes(input.email));

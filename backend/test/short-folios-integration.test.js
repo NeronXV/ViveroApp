@@ -1,3 +1,4 @@
+import { asLegacyFixture } from './helpers/legacy-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
@@ -26,6 +27,7 @@ test('short aliases: concurrent workers, legacy compatibility, recovery, lookup 
       assert.equal(login.status, 200); tokens.push(login.body.access_token);
     }
     const [product] = await db.execute('INSERT INTO products(internal_code,common_name,category_id,price_cents) VALUES(?, ?,1,100)', [`SF-${suffix}`, 'Planta ficticia folios']);
+    await asLegacyFixture(db, product.insertId); // Historical-product fixture; new products remain PENDING by default.
     const input = { items: [{ product_id: product.insertId, quantity: 1 }], expected_total_cents: 100 };
     const keys = Array.from({ length: 20 }, () => randomBytes(32).toString('hex'));
     const [[before]] = await db.execute('SELECT (SELECT COUNT(*) FROM cashier_payments) AS payments, (SELECT COUNT(*) FROM inventory_movements) AS movements');

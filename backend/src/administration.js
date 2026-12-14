@@ -103,16 +103,6 @@ export function createAdministration(db, context) {
       await audit('USER_CREATE', row.insertId, null, { role_name: input.role_name, branch_id: input.branch_id, is_active: input.is_active }, true);
       return { schema_version: 1, staff: await target(row.insertId) };
     },
-    async resetPassword(id, password) {
-      requireCapabilities(context, ['MANAGE_USERS', 'ASSIGN_ROLES']);
-      if (!['OWNER', 'ADMIN'].includes(context.role?.name)) fail(403, 'ROLE_ASSIGNMENT_UNAUTHORIZED');
-      const before = await target(id);
-      ownerProtection(context, before.role_name);
-      await db.execute('UPDATE users SET password_hash=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?', [await hashPassword(password), id]);
-      // Existing trigger revokes every session in this same transaction.
-      await audit('USER_PASSWORD', id, null, { sessions_revoked: true }, true);
-      return { schema_version: 1, staff_id: id, password_reset: true, sessions_revoked: true };
-    },
     async branches(query) {
       requireCapabilities(context, []);
       if (!context.capabilities.some(c => ['MANAGE_BRANCHES', 'MANAGE_USERS'].includes(c))) fail(403, 'ADMIN_UNAUTHORIZED');

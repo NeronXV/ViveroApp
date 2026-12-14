@@ -26,3 +26,12 @@ export function createAccountMailer({ apiKey, from, origin, fetcher = fetch }) {
     catch { throw new ApiError(503, 'MAIL_UNAVAILABLE'); }
   };
 }
+
+export function createCustomerMailer({ send, from }) {
+  if (!send || !from) return null;
+  if (/[\r\n]/.test(from)) throw new Error('Invalid account mail configuration');
+  return ({ email, code, mailKey }) => send({
+    from, to: [email], subject: 'Tu código de acceso a Vivero Dulcinea',
+    text: `Copia este código en Vivero Dulcinea:\n\n${code}\n\nVence en 15 minutos y solo puede usarse una vez. Si no lo solicitaste, ignora este correo.`,
+  }, mailKey);
+}

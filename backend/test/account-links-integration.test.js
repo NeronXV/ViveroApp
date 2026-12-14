@@ -7,7 +7,7 @@ import { sessionDigest } from '../src/auth/service.js';
 import { hashPassword } from '../src/auth/password.js';
 
 if (process.env.API_URL !== 'http://api:3001' || process.env.DB_HOST !== 'db' || process.env.DB_NAME !== 'vivero') throw new Error('Account link tests require isolated local Compose');
-test('account links HTTP/MariaDB: permissions, single use, expiry, revocation, resend and disabled mail', async () => {
+test('account links HTTP/MariaDB: invitations, single use, expiry, revocation, disabled recovery and disabled mail', async () => {
   const config = { host: 'db', database: 'vivero', password: process.env.DB_PASSWORD, user: 'root' };
   const root = await mysql.createConnection(config);
   const runtime = mysql.createPool({ ...config, user: 'catalog_api', password: process.env.CATALOG_DB_PASSWORD, connectionLimit: 5 });
@@ -54,42 +54,39 @@ test('account links HTTP/MariaDB: permissions, single use, expiry, revocation, r
     const login = await call('/api/v1/auth/login', { email: invitation.email, password: next });
     assert.equal(login.status, 200);
     assert.equal((await call('/api/v1/auth/me', undefined, login.data.access_token, 'GET')).data.access_state, 'NO_ROLE');
-    const reset = () => call(recovery, { email: invitation.email });
-    assert.deepEqual((await reset()).data, { accepted: true });
-    const unknown = `link-${suffix}-missing@example.invalid`; emails.push(unknown);
-    const count = messages.length;
-    assert.deepEqual(await call(recovery, { email: unknown }), { status: 202, data: { accepted: true } });
-    assert.equal(messages.length, count);
-    const recoveryToken = messages.at(-1).token;
-    await root.query(`CREATE TRIGGER link_fail_${suffix} BEFORE UPDATE ON users FOR EACH ROW SET NEW.full_name=IF(NEW.id=${invited.id},NULL,NEW.full_name)`); trigger = true;
-    assert.equal((await call(complete, { token: recoveryToken, password })).status, 503);
+    assert.equal((await call(recovery, { email: invitation.email })).status, 410);
     assert.equal((await call('/api/v1/auth/me', undefined, login.data.access_token, 'GET')).status, 200);
+    async function pendingInvite(tag) {
+      const value = { email: `link-${suffix}-${tag}@example.invalid`, name: 'Demo invitación' }; emails.push(value.email);
+      assert.equal((await call(invite, value, owner.token)).status, 200);
+      const [[row]] = await root.execute('SELECT id FROM users WHERE email=?', [value.email]); ids.push(row.id);
+      return { ...row, token: messages.at(-1).token };
+    }
+    const rollback = await pendingInvite('rollback');
+    await root.query(`CREATE TRIGGER link_fail_${suffix} BEFORE UPDATE ON users FOR EACH ROW SET NEW.full_name=IF(NEW.id=${rollback.id},NULL,NEW.full_name)`); trigger = true;
+    assert.equal((await call(complete, { token: rollback.token, password })).status, 503);
     await root.query(`DROP TRIGGER link_fail_${suffix}`); trigger = false;
-    const results = await Promise.all([call(complete, { token: recoveryToken, password }), call(complete, { token: recoveryToken, password })]);
+    const results = await Promise.all([call(complete, { token: rollback.token, password }), call(complete, { token: rollback.token, password })]);
     assert.deepEqual(results.map(r => r.status).sort(), [200, 400]);
-    assert.equal((await call('/api/v1/auth/me', undefined, login.data.access_token, 'GET')).status, 401);
-    await reset(); const expired = messages.at(-1).token;
-    await root.execute('UPDATE account_links SET expires_at=UTC_TIMESTAMP(6) WHERE user_id=?', [invited.id]);
-    assert.equal((await call(complete, { token: expired, password: next })).status, 400);
-    await reset(); const invalidated = messages.at(-1).token;
-    await root.execute('UPDATE users SET is_active=0 WHERE id=?', [invited.id]);
-    await root.execute('UPDATE users SET is_active=1 WHERE id=?', [invited.id]);
-    assert.equal((await call(complete, { token: invalidated, password: next })).status, 400);
-    await reset(); const adminInvalidated = messages.at(-1).token;
-    await root.execute('UPDATE users SET password_hash=? WHERE id=?', [await hashPassword(next), invited.id]);
-    assert.equal((await call(complete, { token: adminInvalidated, password })).status, 400);
+    const expired = await pendingInvite('expired');
+    await root.execute('UPDATE account_links SET expires_at=UTC_TIMESTAMP(6) WHERE user_id=?', [expired.id]);
+    assert.equal((await call(complete, { token: expired.token, password: next })).status, 400);
+    const invalidated = await pendingInvite('invalidated');
+    await root.execute('UPDATE users SET is_active=0 WHERE id=?', [invalidated.id]);
+    await root.execute('UPDATE users SET is_active=1 WHERE id=?', [invalidated.id]);
+    assert.equal((await call(complete, { token: invalidated.token, password: next })).status, 400);
+    const adminInvalidated = await pendingInvite('admin-invalidated');
+    await root.execute('UPDATE users SET password_hash=? WHERE id=?', [await hashPassword(next), adminInvalidated.id]);
+    assert.equal((await call(complete, { token: adminInvalidated.token, password })).status, 400);
     failMail = true;
-    assert.deepEqual(await reset(), { status: 202, data: { accepted: true } });
     const retry = { email: `link-${suffix}-retry@example.invalid`, name: 'Demo reenvío' }; emails.push(retry.email);
     assert.equal((await call(invite, retry, owner.token)).status, 503);
     const [[pending]] = await root.execute('SELECT id FROM users WHERE email=?', [retry.email]); ids.push(pending.id);
     failMail = false; assert.equal((await call(invite, retry, owner.token)).status, 200);
     const [[duplicates]] = await root.execute('SELECT COUNT(*) n FROM users WHERE email=?', [retry.email]); assert.equal(Number(duplicates.n), 1);
-    assert.equal((await call(recovery, { email: unknown }, undefined, 'POST', `http://127.0.0.1:${disabled.address().port}`)).status, 503);
-    for (let i = 0; i < 10; i++) await call(recovery, { email: unknown });
-    assert.equal((await call(recovery, { email: unknown })).status, 429);
+    assert.equal((await call(recovery, { email: 'unknown@example.invalid' }, undefined, 'POST', `http://127.0.0.1:${disabled.address().port}`)).status, 410);
     assert.equal((await call(complete, { token: 'x'.repeat(43), password: next })).status, 400);
-    assert.equal((await call(recovery + '?token=hidden', { email: unknown })).status, 400);
+
   } finally {
     if (trigger) await root.query(`DROP TRIGGER link_fail_${suffix}`);
     await Promise.all([new Promise(resolve => server.close(resolve)), new Promise(resolve => disabled.close(resolve))]);

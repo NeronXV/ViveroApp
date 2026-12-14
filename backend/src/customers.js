@@ -45,6 +45,7 @@ export function createCustomers(db, context) {
   }
   return {
     detail,
+    identify: input => identifyCustomer(db, input),
     async search({ search, limit }) {
       // Literal search, including %, _ and !. Never interpolate customer input.
       const pattern = `%${search.replace(/[!%_]/g, c => `!${c}`)}%`;
@@ -74,4 +75,18 @@ export function createCustomers(db, context) {
       return detail(id);
     },
   };
+}
+
+export async function identifyCustomer(db, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 1
+      || typeof input.code !== 'string') fail('CUSTOMER_CODE_INVALID');
+  const qr = /^VD-C:([0-9a-f]{32})$/.exec(input.code);
+  const id = /^#?([1-9][0-9]{0,9})$/.exec(input.code);
+  if (!qr && (!id || Number(id[1]) > 4294967295)) fail('CUSTOMER_CODE_INVALID');
+  const [[customer]] = qr
+    ? await db.execute(`SELECT c.id, c.full_name FROM customer_accounts a JOIN customers c
+        ON c.id = a.customer_id AND c.email = a.email WHERE a.card_token = ? AND c.is_active = 1`, [qr[1]])
+    : await db.execute('SELECT id, full_name FROM customers WHERE id = ? AND is_active = 1', [positiveId(id[1])]);
+  if (!customer) throw new ApiError(404, 'CUSTOMER_NOT_FOUND');
+  return { schema_version: 1, customer };
 }

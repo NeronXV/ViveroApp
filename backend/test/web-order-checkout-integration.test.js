@@ -1,3 +1,4 @@
+import { asLegacyFixture } from './helpers/legacy-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
@@ -15,6 +16,7 @@ test('web order checkout preserves accepted prices, serializes retries, guards c
     [otherBranch] = await db.execute('INSERT INTO branches (code, name) VALUES (?, ?)', [`WRONG-${suffix}`, 'Otra sucursal sintetica']);
     [category] = await db.execute('INSERT INTO categories (name) VALUES (?)', [`WEB-${suffix}`]);
     [product] = await db.execute('INSERT INTO products (internal_code, common_name, category_id, price_cents) VALUES (?, ?, ?, 1000)', [`WEB-${suffix}`, 'Planta sintetica', category.insertId]);
+    await asLegacyFixture(db, product.insertId); // Historical-product fixture; new products remain PENDING by default.
     [promotion] = await db.execute("INSERT INTO promotions (name, promo_type, scope, fixed_amount_cents) VALUES (?, 'FIXED_AMOUNT', 'SELECTED_PRODUCTS', 100)", [`WEB-${suffix}`]);
     await db.execute('INSERT INTO promotion_products (promotion_id, product_id) VALUES (?, ?)', [promotion.insertId, product.insertId]);
     async function user(role, scope = branch.insertId) {

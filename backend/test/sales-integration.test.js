@@ -1,3 +1,4 @@
+import { asLegacyFixture } from './helpers/legacy-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
@@ -17,6 +18,7 @@ test('sales HTTP/SQL: server prices, atomic snapshots, concurrent replay, recove
     [branch] = await db.execute('INSERT INTO branches (code, name) VALUES (?, ?)', [`SALE-${suffix}`, 'Sucursal sintetica']);
     [category] = await db.execute('INSERT INTO categories (name) VALUES (?)', [`SALE-${suffix}`]);
     [product] = await db.execute('INSERT INTO products (internal_code, common_name, category_id, price_cents) VALUES (?, ?, ?, 1000)', [`SALE-${suffix}`, 'Planta sintetica', category.insertId]);
+    await asLegacyFixture(db, product.insertId); // Historical-product fixture; new products remain PENDING by default.
     [promotion] = await db.execute("INSERT INTO promotions (name, promo_type, scope, fixed_amount_cents) VALUES (?, 'FIXED_AMOUNT', 'SELECTED_PRODUCTS', 100)", [`SALE-${suffix}`]);
     await db.execute('INSERT INTO promotion_products (promotion_id, product_id) VALUES (?, ?)', [promotion.insertId, product.insertId]);
     await db.execute('INSERT INTO inventory (branch_id, product_id, quantity) VALUES (?, ?, 10)', [branch.insertId, product.insertId]);

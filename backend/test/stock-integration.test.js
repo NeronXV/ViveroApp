@@ -1,3 +1,4 @@
+import { asLegacyFixture } from './helpers/legacy-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
@@ -15,6 +16,7 @@ test('stock HTTP/SQL: explicit activation, historical payments, exact aggregatio
     [category] = await db.execute('INSERT INTO categories (name) VALUES (?)', [`STOCK-${suffix}`]);
     for (let i = 0; i < 2; i++) {
       const [p] = await db.execute('INSERT INTO products (internal_code, common_name, category_id, price_cents) VALUES (?, ?, ?, 100)', [`STOCK-${suffix}-${i}`, 'Demo planta', category.insertId]);
+      await asLegacyFixture(db, p.insertId); // Historical-product fixture; new products remain PENDING by default.
       products.push(p.insertId);
     }
     async function user(role) {
@@ -24,7 +26,7 @@ test('stock HTTP/SQL: explicit activation, historical payments, exact aggregatio
       await db.execute('INSERT INTO auth_sessions (user_id, token_hash, expires_at) VALUES (?, ?, DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 1 HOUR))', [row.insertId, sessionDigest(token)]);
       return token;
     }
-    const manager = await user('MANAGER'), cashier = await user('CASHIER');
+    const manager = await user('OWNER'), cashier = await user('CASHIER'); // Legacy direct reception/activation is OWNER-only.
     async function call(path, body, token = manager, retry = key()) {
       const r = await fetch(process.env.API_URL + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': retry }, body: body === undefined ? undefined : JSON.stringify(body) });
       return { status: r.status, data: await r.json() };
