@@ -542,13 +542,7 @@ private fun QuickAccessCard(module: DashboardModule, description: String, onClic
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Surface(
-                    color = PaleLeaf,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Forest.copy(alpha = 0.10f)),
-                ) {
-                    Icon(module.icon(), null, Modifier.padding(10.dp).size(21.dp), tint = Forest)
-                }
+                Icon(module.icon(), null, Modifier.padding(10.dp).size(21.dp), tint = Forest)
                 Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(18.dp), tint = Forest.copy(alpha = 0.72f))
             }
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
