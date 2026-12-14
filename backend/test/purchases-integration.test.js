@@ -1,3 +1,4 @@
+import { asLegacyFixture } from './helpers/legacy-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
@@ -12,6 +13,7 @@ test('supplier purchases: branch scope, draft replay, review learning, atomic re
   try {
     const [b] = await db.execute('INSERT INTO branches(code,name) VALUES(?,?)', [`PUR-${suffix}`, 'Demo compras']); branchId = b.insertId;
     const [p] = await db.execute('INSERT INTO products(internal_code,common_name,category_id,price_cents) VALUES(?,?,1,999)', [`PUR-${suffix}`, 'Demo compra']); productId = p.insertId;
+    await asLegacyFixture(db, p.insertId); // Historical-product fixture; new products remain PENDING by default.
     async function user(role, branch = branchId) {
       const [u] = await db.execute('INSERT INTO users(email,full_name,role_id,branch_id,is_active) VALUES(?,?,(SELECT id FROM roles WHERE name=?),?,1)', [`pur-${suffix}-${users.length}@example.invalid`, 'Demo', role, branch]); users.push(u.insertId);
       const token = randomBytes(32).toString('base64url');
@@ -56,12 +58,15 @@ test('supplier purchases: branch scope, draft replay, review learning, atomic re
     const [[price]] = await db.execute('SELECT price_cents FROM products WHERE id=?', [productId]); assert.equal(Number(price.price_cents), 999);
     assert.equal((await call(path + '/confirm', 'POST', {}, `confirm-${suffix}-002`)).status, 409);
     assert.equal((await call(path + `/items/${doc.items[0].id}`, 'PATCH', matched)).status, 409);
-    const learned = await call('supplier-purchases', 'POST', { ...input, external_reference: null }, `draft-${suffix}-003`);
+    assert.equal((await call('supplier-purchases', 'POST', { ...input, external_reference: null }, `duplicate-${suffix}`)).status,409);
+    const learned = await call('supplier-purchases', 'POST', { ...input, external_reference: `SECOND-${suffix}` }, `draft-${suffix}-003`);
     assert.equal(learned.status, 201); assert.ok(learned.data.purchase.items.every(i => i.resolution_status === 'AUTO_MATCHED'));
     const second = `supplier-purchases/${learned.data.purchase.id}`;
     const ignored = { ...matched, resolution_status: 'IGNORED', product_id: null };
     for (const item of learned.data.purchase.items) assert.equal((await call(second + `/items/${item.id}`, 'PATCH', ignored)).status, 200);
-    assert.equal((await call(second + '/confirm', 'POST', {}, `confirm-${suffix}-003`)).status, 409);
+    assert.equal((await call(second + '/confirm', 'POST', {}, `confirm-${suffix}-003`)).status, 201);
+    const [[ignoredMovements]]=await db.execute('SELECT COUNT(*) n FROM supplier_purchase_items WHERE purchase_id=? AND movement_id IS NOT NULL',[learned.data.purchase.id]);
+    assert.equal(Number(ignoredMovements.n),0,'Reviewed ignored lines preserve the document without adding stock');
     await call(`suppliers/${supplierId}`, 'PATCH', { ...supplier, is_active: false });
     assert.equal((await call('supplier-purchases', 'POST', input, key)).status, 200);
     assert.equal((await call('supplier-purchases', 'POST', { ...input, external_reference: null }, `draft-${suffix}-004`)).status, 409);
@@ -75,7 +80,7 @@ test('supplier purchases: branch scope, draft replay, review learning, atomic re
     assert.equal((await call('supplier-purchases/retire', 'POST', {}, key)).data.receipt.purchase.id, doc.id);
     const raceKey = `draft-${suffix}-race`;
     const retireRace = await Promise.all([
-      call('supplier-purchases', 'POST', { ...input, external_reference: null }, raceKey),
+      call('supplier-purchases', 'POST', { ...input, external_reference: `RACE-${suffix}` }, raceKey),
       call('supplier-purchases/retire', 'POST', {}, raceKey),
     ]);
     const retirement = retireRace[1].data;
@@ -87,7 +92,8 @@ test('supplier purchases: branch scope, draft replay, review learning, atomic re
       await assert.rejects(runtime.execute('DELETE FROM supplier_purchase_documents WHERE id=0'));
       await assert.rejects(runtime.execute('DELETE FROM purchase_draft_retirements WHERE id=0'));
       await assert.rejects(runtime.execute('UPDATE supplier_purchase_items SET unit_cost_cents=0 WHERE id=0'));
-      await assert.rejects(runtime.execute('UPDATE supplier_purchase_documents SET expected_total_cents=0 WHERE id=0'));
+      await runtime.execute('UPDATE supplier_purchase_documents SET expected_total_cents=0 WHERE id=0'); // 037 permits reviewed revisions.
+      await assert.rejects(runtime.execute('UPDATE supplier_purchase_documents SET supplier_id=1 WHERE id=0'));
     } finally { await runtime.end(); }
   } finally {
     if (trigger) await db.query('DROP TRIGGER purchase_test_fail');

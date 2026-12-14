@@ -14,22 +14,26 @@ import { readPlantHistory } from './plant-history.js';
 import { requireDirectInventory, canApplyInventoryCount } from './inventory-policy.js';
 import { createHash } from 'node:crypto';
 import { inventoryPermissions } from './inventory-policy.js';
-import { createSales, saleQuery } from './sales.js';
+import { createSales, saleQuery, saleScope } from './sales.js';
 import { createCashier, cashierQuery, claimInput, paymentInput } from './cashier.js';
 import { sendOrderToCashier } from './web-order-checkout.js';
 import { createRefunds, refundInput, refundFolio } from './refunds.js';
 import { createClosings, closingInput } from './closings.js';
 import { createCustomers, customerInput, customerQuery } from './customers.js';
-import { createAdministration, adminQuery, branchInput, staffInput, accountInput, accountPassword } from './administration.js';
+import { createCustomerAccounts, customerAccountInput } from './customer-accounts.js';
+import { createAdministration, adminQuery, branchInput, staffInput, accountInput } from './administration.js';
 import { createPurchases, supplierInput, presentationInput, draftInput, resolutionInput, purchaseKey, purchaseQuery } from './purchases.js';
 import { createReports, reportQuery } from './reports.js';
 import { requireBrowserOrigin } from './browser-origin.js';
 import { createAccountLinks, accountLinkInput, accountLinkPassword } from './auth/account-links.js';
 import { createNewsletter, newsletterInput, newsletterKey } from './newsletter.js';
 import { createPasswordChanger } from './auth/change-password.js';
+import { createPasswordRecovery } from './auth/password-recovery.js';
 import { shortFolioResponse } from './short-folios.js';
 import { createSaleCancellations, cancellationInput } from './sale-cancellations.js';
 import { createCataloging, catalogingInput, catalogingPublishInput, plantConfirmationInput, catalogingKey, catalogingScope, catalogingQuery, productEditVersion, checkProductEditVersion } from './cataloging.js';
+
+import { presentationOptions, createPresentation, plantDetails } from './plant-details.js';
 
 async function body(request, maxSize = 16384) {
   if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -49,7 +53,9 @@ async function body(request, maxSize = 16384) {
   catch { throw new ApiError(400, 'INVALID_JSON'); }
 }
 
-export function createApp({ db, auth = createAuth(db), imageStore, webOrigin = null, webOriginAliases = [], accountMailer = null, newsletterConfig = {} }) {
+export function createApp({ db, auth = createAuth(db), imageStore, webOrigin = null, webOriginAliases = [], accountMailer = null, customerMailer = null, newsletterConfig = {}, recoveryKey = null }) {
+  const customerAccounts = createCustomerAccounts(db, customerMailer);
+  const recovery = createPasswordRecovery(db, auth, recoveryKey);
   const changePassword = createPasswordChanger(db, auth);
   const newsletter = createNewsletter(db, newsletterConfig);
   const links = createAccountLinks(db, accountMailer);
@@ -72,8 +78,8 @@ export function createApp({ db, auth = createAuth(db), imageStore, webOrigin = n
       const method = request.method;
       if (url.pathname === '/health' && method === 'GET') {
         try {
-          const [migrations] = await db.execute("SELECT version FROM schema_migrations WHERE version IN ('034_cataloging_drafts', '035_cataloging_publish', '037_receiving_pending_plants', '038_zero_received_purchase_lines', '039_sale_patio_note', '040_plant_history')");
-          if (migrations.length !== 6) throw new Error('Migration required');
+          const [migrations] = await db.execute("SELECT version FROM schema_migrations WHERE version IN ('034_cataloging_drafts', '035_cataloging_publish', '037_receiving_pending_plants', '038_zero_received_purchase_lines', '039_sale_patio_note', '040_plant_history', '041_password_recovery', '042_plant_commercial_details')");
+          if (migrations.length !== 8) throw new Error('Migration required');
           if (imageStore) await imageStore.check();
         }
         catch { throw new ApiError(503, 'DATABASE_UNAVAILABLE'); }
@@ -81,6 +87,21 @@ export function createApp({ db, auth = createAuth(db), imageStore, webOrigin = n
       }
       if (url.pathname === '/api/v1/auth/login' && method === 'POST') {
         return send(200, await auth.login(await body(request), request.socket.remoteAddress));
+      }
+      const customerAccountRoute = /^\/api\/v1\/customer-account\/(request|verify|profile|points|logout)$/.exec(url.pathname);
+      if (customerAccountRoute) {
+        const [, action] = customerAccountRoute;
+        if (url.search && action !== 'points') throw new ApiError(400, 'INVALID_INPUT');
+        if (method === 'POST' && action === 'request') {
+          return send(202, await customerAccounts.request(customerAccountInput(await body(request), action), request.socket.remoteAddress));
+        }
+        if (method === 'POST' && action === 'verify') {
+          return send(200, await customerAccounts.verify(customerAccountInput(await body(request), action)));
+        }
+        if (method === 'GET' && action === 'profile') return send(200, await customerAccounts.profile(bearerToken(request)));
+        if (method === 'GET' && action === 'points') return send(200, await customerAccounts.points(bearerToken(request), url.searchParams));
+        if (method === 'POST' && action === 'logout') return send(200, await customerAccounts.logout(bearerToken(request)));
+        throw new ApiError(404, 'NOT_FOUND');
       }
       const newsletterPublic = /^\/api\/v1\/newsletter\/(subscribe|confirm|unsubscribe)$/.exec(url.pathname);
       if (newsletterPublic) {
@@ -119,10 +140,20 @@ export function createApp({ db, auth = createAuth(db), imageStore, webOrigin = n
         if (url.search) throw new ApiError(400, 'INVALID_INPUT');
         return send(200, await changePassword(request, await body(request), request.socket.remoteAddress));
       }
-      if (['/api/v1/auth/recovery', '/api/v1/auth/password', '/api/v1/admin/staff/invitations'].includes(url.pathname)) {
+      const resetCode = /^\/api\/v1\/admin\/staff\/([1-9][0-9]*)\/password-reset-code$/.exec(url.pathname);
+      if (resetCode || url.pathname === '/api/v1/auth/password-reset') {
         if (method !== 'POST') throw new ApiError(404, 'NOT_FOUND');
         if (url.search) throw new ApiError(400, 'INVALID_INPUT');
-        if (url.pathname === '/api/v1/auth/recovery') return send(202, await links.request(accountLinkInput(await body(request)), request.socket.remoteAddress));
+        if (resetCode) {
+          bearerToken(request);
+          return send(200, await recovery.issue(request, resetCode[1], await body(request), request.socket.remoteAddress));
+        }
+        return send(200, await recovery.complete(await body(request), request.socket.remoteAddress));
+      }
+      if (url.pathname === '/api/v1/auth/recovery') throw new ApiError(410, 'RECOVERY_IN_PERSON_REQUIRED');
+      if (['/api/v1/auth/password', '/api/v1/admin/staff/invitations'].includes(url.pathname)) {
+        if (method !== 'POST') throw new ApiError(404, 'NOT_FOUND');
+        if (url.search) throw new ApiError(400, 'INVALID_INPUT');
         if (url.pathname === '/api/v1/auth/password') return send(200, await links.complete(accountLinkPassword(await body(request))));
         bearerToken(request);
         const input = accountLinkInput(await body(request), true);
@@ -139,6 +170,17 @@ export function createApp({ db, auth = createAuth(db), imageStore, webOrigin = n
           const service = createReports(db, context), query = reportQuery(url.searchParams, top);
           return top ? service.top(query) : service.daily(query);
         }));
+      }
+      if(url.pathname==='/api/v1/plants/presentations') {
+        if(url.search)throw new ApiError(400,'INVALID_INPUT');
+        if(method==='GET')return send(200,await auth.withAccess(request,['MANAGE_PRODUCTS'],db=>presentationOptions(db)));
+        if(method==='POST'){const input=await body(request);return send(200,await auth.withAccess(request,['MANAGE_PRODUCTS'],(db,context)=>createPresentation(db,context,input)));}
+        throw new ApiError(404,'NOT_FOUND');
+      }
+      if(url.pathname==='/api/v1/plants/details' && method==='GET') {
+        return send(200,request.headers.authorization
+          ?await auth.withAccess(request,['MANAGE_PRODUCTS'],db=>plantDetails(db,url.searchParams,true))
+          :await plantDetails(db,url.searchParams));
       }
       const purchaseRoute = /^\/api\/v1\/(suppliers|supplier-purchases)(?:\/([1-9][0-9]*|retire)(?:\/(presentations|confirm|items)(?:\/([1-9][0-9]*))?)?)?$/.exec(url.pathname);
       if (purchaseRoute) {
@@ -184,6 +226,7 @@ export function createApp({ db, auth = createAuth(db), imageStore, webOrigin = n
       const adminRoute = /^\/api\/v1\/admin\/(branches|staff|roles)(?:\/([1-9][0-9]*)(?:\/(active|role|branch|password))?)?$/.exec(url.pathname);
       if (adminRoute) {
         bearerToken(request);
+        if (adminRoute[1] === 'staff' && adminRoute[3] === 'password') throw new ApiError(410, 'RECOVERY_IN_PERSON_REQUIRED');
         const [, resource, rawId, action] = adminRoute;
         const id = rawId ? positiveId(rawId) : null;
         if (url.search && !(method === 'GET' && !id && resource !== 'roles')) throw new ApiError(400, 'ADMIN_QUERY_INVALID');
@@ -191,7 +234,6 @@ export function createApp({ db, auth = createAuth(db), imageStore, webOrigin = n
           const service = createAdministration(db, context);
           if (resource === 'staff' && method === 'POST') {
             if (!id) return service.createAccount(accountInput(await body(request)));
-            if (action === 'password') return service.resetPassword(id, accountPassword(await body(request)));
           }
           if (method === 'GET' && !id) {
             if (resource === 'roles') return service.roles();
@@ -206,6 +248,29 @@ export function createApp({ db, auth = createAuth(db), imageStore, webOrigin = n
           throw new ApiError(404, 'NOT_FOUND');
         }, { readCommitted: true, administration: method !== 'GET' });
         return send(method === 'POST' && !id ? 201 : 200, result);
+      }
+      const customerLink = /^\/api\/v1\/customers\/([1-9][0-9]*)\/(account-link|approve-account)$/.exec(url.pathname);
+      if (customerLink && !url.search &&
+          ((customerLink[2] === 'account-link' && method === 'GET') || (customerLink[2] === 'approve-account' && method === 'POST'))) {
+        const id = positiveId(customerLink[1]);
+        const input = method === 'POST' ? await body(request) : null;
+        return send(200, await auth.withAccess(request, ['MANAGE_USERS'], (connection, context) => {
+          const actor = request.headers['x-expected-actor-id'];
+          if (actor !== undefined && positiveId(actor) !== context.user.id) throw new ApiError(403, 'IDENTITY_CHANGED');
+          return method === 'GET' ? customerAccounts.accountLinkStatus(connection, id)
+            : customerAccounts.approveExisting(connection, id, context.user.id, input);
+        }, { readCommitted: true }));
+      }
+      if (url.pathname === '/api/v1/customers/identify' && method === 'POST' && !url.search) {
+        const input = await body(request);
+        return send(200, await auth.withAccess(request, ['CREATE_SALES'], (connection, context) => {
+          const branchId = saleScope(context);
+          for (const [header, actual] of [['x-expected-actor-id', context.user.id], ['x-expected-branch-id', branchId]]) {
+            const expected = request.headers[header];
+            if (expected !== undefined && positiveId(expected) !== actual) throw new ApiError(403, 'IDENTITY_CHANGED');
+          }
+          return createCustomers(connection, context).identify(input);
+        }));
       }
       const customerRoute = /^\/api\/v1\/customers(?:\/([1-9][0-9]*))?$/.exec(url.pathname);
       if (customerRoute) {
@@ -308,7 +373,7 @@ export function createApp({ db, auth = createAuth(db), imageStore, webOrigin = n
         }, { readCommitted: true });
         return send(action === 'cancel' && !result.idempotent_replay ? 201 : 200, result);
       }
-      const cashierRoute = /^\/api\/v1\/cashier\/sales(?:\/([1-9][0-9]*)(?:\/(claim|release|payments|payment-result|payment-retire))?)?$/.exec(url.pathname);
+      const cashierRoute = /^\/api\/v1\/cashier\/sales(?:\/([1-9][0-9]*)(?:\/(claim|release|payments|payment-result|payment-retire|identify-customer))?)?$/.exec(url.pathname);
       if (cashierRoute) {
         bearerToken(request);
         const [, saleId, action] = cashierRoute;
@@ -325,8 +390,11 @@ export function createApp({ db, auth = createAuth(db), imageStore, webOrigin = n
           return send(200, await auth.withAccess(request, ['OPERATE_CASHIER'], async (db, context) => {
             const detail = await createCashier(db, context).detail(id, operations);
             if (!patioView) return detail;
-            const [[row]] = await db.execute('SELECT patio_note FROM sales WHERE id = ? AND branch_id = ?', [id, context.branch.id]);
-            return { ...detail, patio_note: row?.patio_note ?? null };
+            const [[row]] = await db.execute(`SELECT s.patio_note, c.id AS customer_id, c.full_name
+              FROM sales s LEFT JOIN customers c ON c.id = s.customer_id
+              WHERE s.id = ? AND s.branch_id = ?`, [id, context.branch.id]);
+            return { ...detail, patio_note: row?.patio_note ?? null,
+              customer: row?.customer_id ? { id: row.customer_id, full_name: row.full_name } : null };
           }, { readCommitted: true }));
         }
         if (url.search) throw new ApiError(400, 'INVALID_INPUT');
@@ -340,6 +408,7 @@ export function createApp({ db, auth = createAuth(db), imageStore, webOrigin = n
             const service = createCashier(db, context);
             if (action === 'claim') return service.claim(id, claimInput(input, true));
             if (action === 'release') return service.release(id, claimInput(input));
+            if (action === 'identify-customer') return service.identifyCustomer(id, input);
             if (action === 'payments') return service.pay(id, paymentInput(input), request.headers['idempotency-key']);
             if (!input || Array.isArray(input) || typeof input !== 'object' || Object.keys(input).length) throw new ApiError(400, 'PAYMENT_DATA_INVALID');
             if (action === 'payment-retire') return service.retire(id, request.headers['idempotency-key']);

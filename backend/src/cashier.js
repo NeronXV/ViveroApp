@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { ApiError } from './catalog.js';
+import { ApiError, positiveId } from './catalog.js';
+import { identifyCustomer } from './customers.js';
 import { requireCapabilities } from './auth/service.js';
 import { saleQuery } from './sales.js';
 import { deductSaleStock } from './stock.js';
@@ -26,7 +27,10 @@ export function paymentKey(value, actorId) {
   return hash(`payment:${actorId}:${value}`).toString('hex');
 }
 export function paymentInput(input) {
-  exact(input, ['claim_token', 'method', 'amount_received_cents', 'reference']);
+  const keys = ['claim_token', 'method', 'amount_received_cents', 'reference'];
+  if (input && Object.hasOwn(input, 'customer_id')) keys.push('customer_id');
+  exact(input, keys);
+  if (keys.length === 5 && typeof input.customer_id !== 'number') fail(400, 'PAYMENT_DATA_INVALID');
   const token = claimInput({ claim_token: input.claim_token });
   if (!['CASH', 'CARD', 'TRANSFER'].includes(input.method)) fail(400, 'PAYMENT_METHOD_INVALID');
   let reference = input.reference;
@@ -44,7 +48,8 @@ export function paymentInput(input) {
     if (input.method === 'CARD' && reference !== null
       && ([...reference].length > 64 || /^[0-9]{3,4}$/.test(reference) || /^[0-9]{13,19}$/.test(reference.replace(/[^0-9]/g, '')))) fail(400, 'PAYMENT_DATA_INVALID');
   }
-  return { claim_token: token, method: input.method, amount_received_cents: received, reference };
+  return { claim_token: token, method: input.method, amount_received_cents: received, reference,
+    ...(keys.length === 5 ? { customer_id: positiveId(input.customer_id) } : {}) };
 }
 export function cashierQuery(params) {
   const query = new URLSearchParams(params);
@@ -59,7 +64,7 @@ const money = row => Object.fromEntries(Object.entries(row).map(([key, value]) =
 export function createCashier(db, context) {
   const branchId = cashierScope(context), actor = context.user.id;
   async function sale(id) {
-    const [[row]] = await db.execute('SELECT id, folio, branch_id, web_order_id, status, subtotal_cents, discount_cents, total_cents FROM sales WHERE id = ? AND branch_id = ? FOR UPDATE', [id, branchId]);
+    const [[row]] = await db.execute('SELECT id, folio, branch_id, web_order_id, status, subtotal_cents, discount_cents, total_cents, customer_id FROM sales WHERE id = ? AND branch_id = ? FOR UPDATE', [id, branchId]);
     if (!row) fail(404, 'SALE_UNAVAILABLE');
     return row;
   }
@@ -85,7 +90,8 @@ export function createCashier(db, context) {
   function receipt(saleRow, payment, replay) {
     if (payment.cashier_id !== actor || payment.branch_id !== branchId || payment.sale_id !== saleRow.id) fail(409, 'PAYMENT_IDEMPOTENCY_CONFLICT');
     const { request_hash, idempotency_key, ...safe } = payment;
-    return { schema_version: 1, idempotent_replay: replay, sale: money(saleRow), payment: money(safe) };
+    const { customer_id, ...sale } = saleRow;
+    return { schema_version: 1, idempotent_replay: replay, sale: money(sale), payment: money(safe) };
   }
   async function operation(id) {
     const [[row]] = await db.execute(`SELECT
@@ -104,6 +110,13 @@ export function createCashier(db, context) {
     return { ...row, item_count: Number(row.item_count) };
   }
   return {
+    async identifyCustomer(id, input) {
+      const row = await sale(id);
+      if (row.status !== 'SENT_TO_CASHIER') fail(409, 'SALE_STATUS_INVALID');
+      const result = await identifyCustomer(db, input);
+      if (row.customer_id != null && row.customer_id !== result.customer.id) fail(409, 'SALE_CUSTOMER_MISMATCH');
+      return result;
+    },
     async receipts({ limit, beforeId }) {
       const [rows] = await db.execute(`SELECT p.id, p.sale_id, s.folio, p.method, p.amount_due_cents,
         DATE_FORMAT(p.created_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS created_at
@@ -142,7 +155,8 @@ export function createCashier(db, context) {
     async detail(id, operations = false) {
       const row = await sale(id);
       const [items] = await db.execute('SELECT id, product_id, product_name, internal_code, quantity, list_price_cents, unit_price_cents, line_total_cents FROM sale_items WHERE sale_id = ? ORDER BY id', [id]);
-      return { schema_version: 1, sale: money(row), items: items.map(money), ...(operations ? { operation: await operation(id) } : {}) };
+      const { customer_id, ...detail } = row;
+      return { schema_version: 1, sale: money(detail), items: items.map(money), ...(operations ? { operation: await operation(id) } : {}) };
     },
     async claim(id, token) {
       const row = await sale(id);
@@ -176,7 +190,9 @@ export function createCashier(db, context) {
     async pay(id, input, key) {
       const row = await sale(id), keyHash = paymentKey(key, actor);
       // Claim tokens expire, but an already committed matching payment must replay.
-      const requestHash = hash(JSON.stringify({ sale_id: id, branch_id: branchId, method: input.method, amount_received_cents: input.amount_received_cents, reference: input.reference }));
+      const requestHash = hash(JSON.stringify({ sale_id: id, branch_id: branchId, method: input.method,
+        amount_received_cents: input.amount_received_cents, reference: input.reference,
+        ...(input.customer_id === undefined ? {} : { customer_id: input.customer_id }) }));
       const previous = await paymentByKey(keyHash);
       if (previous) {
         if (!previous.request_hash?.equals(requestHash)) fail(409, 'PAYMENT_IDEMPOTENCY_CONFLICT');
@@ -202,6 +218,14 @@ export function createCashier(db, context) {
         || BigInt(row.total_cents) !== BigInt(row.subtotal_cents) - BigInt(row.discount_cents)) fail(409, 'SALE_TOTAL_INVALID');
       const received = input.method === 'CASH' ? input.amount_received_cents : total;
       if (received < total) fail(400, 'CASH_AMOUNT_INSUFFICIENT');
+      if (input.customer_id !== undefined) {
+        if (row.customer_id != null && row.customer_id !== input.customer_id) fail(409, 'SALE_CUSTOMER_MISMATCH');
+        if (row.customer_id == null) {
+          const [[customer]] = await db.execute('SELECT id FROM customers WHERE id = ? AND is_active = 1 LOCK IN SHARE MODE', [input.customer_id]);
+          if (!customer) fail(404, 'CUSTOMER_NOT_FOUND');
+          await db.execute('UPDATE sales SET customer_id = ? WHERE id = ?', [customer.id, id]);
+        }
+      }
       await db.execute(`INSERT INTO cashier_payments (sale_id, branch_id, cashier_id, claim_id, idempotency_key, request_hash, method,
         amount_due_cents, requested_amount_received_cents, amount_received_cents, change_cents, reference)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, branchId, actor, claim.id, keyHash, requestHash, input.method, total, input.amount_received_cents, received, received - total, input.reference]);

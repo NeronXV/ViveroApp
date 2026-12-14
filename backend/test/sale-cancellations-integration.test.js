@@ -1,3 +1,4 @@
+import { asLegacyFixture } from './helpers/legacy-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
@@ -26,6 +27,7 @@ test('pending cancellations HTTP/SQL: audit, replay, races, payment uncertainty,
       users.push(u.insertId); tokens.push(token);
     }
     const [product] = await db.execute('INSERT INTO products(internal_code,common_name,category_id,price_cents) VALUES(?,?,1,100)', [`CAN-${suffix}`, 'Planta ficticia']);
+    await asLegacyFixture(db, product.insertId); // Historical-product fixture; new products remain PENDING by default.
     const inventory = await call('/api/v1/inventory/receptions', tokens[0], { product_id: product.insertId, quantity: '10', notes: null });
     assert.equal(inventory.status, 201);
     assert.equal((await call('/api/v1/inventory/activation', tokens[0], { initial_count_confirmed: true })).status, 200);

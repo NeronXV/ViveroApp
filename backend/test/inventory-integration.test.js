@@ -1,3 +1,4 @@
+import { asLegacyFixture } from './helpers/legacy-fixtures.js';
 // Synthetic fixtures only, using the same isolated local Compose test profile.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,14 +21,24 @@ test('MariaDB inventory: runtime grants, signed trigger, replay, zero count and 
     [branch] = await admin.execute('INSERT INTO branches (code, name) VALUES (?, ?)', [`INV-${suffix}`, 'Sucursal sintetica']);
     [category] = await admin.execute('INSERT INTO categories (name) VALUES (?)', [`INV-${suffix}`]);
     [product] = await admin.execute('INSERT INTO products (internal_code, common_name, category_id, price_cents) VALUES (?, ?, ?, 100)', [`INV-${suffix}`, 'Planta sintetica', category.insertId]);
-    [actor] = await admin.execute('INSERT INTO users (email, full_name, branch_id, role_id, is_active) VALUES (?, ?, ?, (SELECT id FROM roles WHERE name = ?), 1)', [`inv-${suffix}@example.invalid`, 'Persona sintetica', branch.insertId, 'INVENTORY']);
-    const context = { access_state: 'ACTIVE', user: { id: actor.insertId }, branch: { id: branch.insertId, is_active: true }, capabilities: ['MANAGE_INVENTORY'] };
+    await asLegacyFixture(admin, product.insertId); // Historical-product fixture; new products remain PENDING by default.
+    [actor] = await admin.execute('INSERT INTO users (email, full_name, branch_id, role_id, is_active) VALUES (?, ?, ?, (SELECT id FROM roles WHERE name = ?), 1)', [`inv-${suffix}@example.invalid`, 'Persona sintetica', branch.insertId, 'OWNER']);
+    const context = { access_state: 'ACTIVE', user: { id: actor.insertId }, role:{name:'OWNER'}, branch: { id: branch.insertId, is_active: true }, capabilities: ['MANAGE_INVENTORY'] };
+    await assert.rejects(transaction(runtime, db => createInventory(db,{...context,role:{name:'INVENTORY'}}).reception(inventoryBody('reception',{product_id:product.insertId,quantity:'1',notes:null},`denied-${suffix}`))),{code:'INVENTORY_OWNER_REQUIRED'});
     const reception = inventoryBody('reception', { product_id: product.insertId, quantity: '5', notes: null }, `reception-${suffix}`);
     const receive = input => transaction(runtime, db => createInventory(db, context).reception(input));
     const count = (quantity, key) => transaction(runtime, db => createInventory(db, context).reconcile(inventoryBody('count', { product_id: product.insertId, counted_quantity: quantity, reason: 'Conteo sintetico' }, key)));
     const first = await receive(reception);
     assert.equal(first.total_quantity, '5.000');
     assert.equal((await receive(reception)).idempotent_replay, true);
+    await assert.rejects(count('2',`new-count-${suffix}`),{code:'INVENTORY_OBSERVATION_REQUIRED'});
+    // Seed records from the historical count contract to verify recovery. New
+    // counts must use observations/approval, covered by the preparation suite.
+    const historic=inventoryBody('count',{product_id:product.insertId,counted_quantity:'2',reason:'Conteo sintetico'},`count-${suffix}`);
+    const [movement]=await admin.execute("INSERT INTO inventory_movements(branch_id,product_id,movement_type,quantity,notes,created_by,idempotency_hash) VALUES(?,?,'ADJUSTMENT_SUB',-3,'Conteo sintetico',?,?)",[branch.insertId,product.insertId,actor.insertId,randomBytes(32)]);
+    await admin.execute('INSERT INTO inventory_counts(branch_id,product_id,previous_quantity,counted_quantity,adjustment_quantity,reason,counted_by,idempotency_hash,movement_id) VALUES(?,?,5,2,-3,?,?,?,?)',[branch.insertId,product.insertId,'Conteo sintetico',actor.insertId,historic.idempotencyHash,movement.insertId]);
+    const zero=inventoryBody('count',{product_id:product.insertId,counted_quantity:'2',reason:'Conteo sintetico'},`zero-${suffix}`);
+    await admin.execute('INSERT INTO inventory_counts(branch_id,product_id,previous_quantity,counted_quantity,adjustment_quantity,reason,counted_by,idempotency_hash) VALUES(?,?,2,2,0,?,?,?)',[branch.insertId,product.insertId,'Conteo sintetico',actor.insertId,zero.idempotencyHash]);
     const adjusted = await count('2', `count-${suffix}`);
     assert.equal(adjusted.adjustment_quantity, '-3.000');
     assert.equal((await count('2', `count-${suffix}`)).idempotent_replay, true);

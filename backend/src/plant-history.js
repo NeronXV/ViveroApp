@@ -3,7 +3,7 @@ import { requireCapabilities } from './auth/service.js';
 
 export async function plantSnapshot(db,id) {
   const [[row]]=await db.execute(`SELECT common_name,category_id,description,scientific_name,light_type,watering_advice,price_cents,is_active,
-    internal_code,barcode,wholesale_price_cents,unit,recommended_climate,
+    internal_code,barcode,wholesale_price_cents,unit,recommended_climate,presentation_id,maximum_height_cm,special_care,
     (SELECT id FROM product_images WHERE product_id=p.id AND is_primary=1 LIMIT 1) AS image_id FROM products p WHERE id=? FOR UPDATE`,[id]);
   return row ?? {};
 }

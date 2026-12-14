@@ -1,4 +1,5 @@
-import { access } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { docker, verifyBackup } from './backup.mjs';
@@ -45,6 +46,18 @@ export async function restore(options, run = docker) {
     const pristine = (await query('SELECT IF(COUNT(*)=1 AND MIN(id)=1 AND MAX(id)=1 AND MIN(last_value)=0 AND MAX(last_value)=0,1,0) FROM sale_folio_counter')).trim();
     if (pristine !== '1') fail('TARGET_CONTAINS_DATA');
     reference.push('sale_folio_counter');
+  }
+  // 042 seeds a reference catalog even on a genuinely empty target. Accept
+  // only the exact seed (including IDs), never custom/changed presentations.
+  if (tables.includes('commercial_presentations')) {
+    const migration = await readFile(join(here,'../../database/mysql/migrations/042_plant_commercial_details.sql'),'utf8');
+    const values = migration.match(/INSERT INTO commercial_presentations\(label\) VALUES\s*([\s\S]*?);/)?.[1];
+    const labels = [...(values ?? '').matchAll(/\('([^']+)'\)/g)].map(m=>m[1]);
+    if (!labels.length) fail('TARGET_REFERENCE_SEED_UNAVAILABLE');
+    const hash = createHash('sha256').update(labels.map((label,i)=>`${i+1}:${label}`).join('\n')).digest('hex');
+    const pristine = (await query(`SELECT IF(COUNT(*)=${labels.length} AND SUM(created_by IS NOT NULL)=0 AND SHA2(GROUP_CONCAT(CONCAT(id,':',label) ORDER BY id SEPARATOR '\\n'),256)='${hash}',1,0) FROM commercial_presentations`)).trim();
+    if (pristine !== '1') fail('TARGET_CONTAINS_DATA');
+    reference.push('commercial_presentations');
   }
   const operational = tables.filter(name => !reference.includes(name));
   const total = (await query('SELECT ' + operational.map(name => `(SELECT COUNT(*) FROM ${name})`).join('+'))).trim();

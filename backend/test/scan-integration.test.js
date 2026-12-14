@@ -1,3 +1,4 @@
+import { asLegacyFixture } from './helpers/legacy-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
@@ -15,6 +16,7 @@ test('scan HTTP/SQL: exact normalized codes, promotions, ambiguity, visibility a
     }
     const code = `SCAN-${suffix}`, barcode = `001${suffix}`;
     const [first] = await db.execute('INSERT INTO products(internal_code,barcode,common_name,category_id,price_cents) VALUES(?,?,?,?,1000)', [code, barcode, 'Demo escaneo', categories[0]]); products.push(first.insertId);
+    await asLegacyFixture(db, first.insertId); // Historical-product fixture; new products remain PENDING by default.
     const [promo] = await db.execute("INSERT INTO promotions(name,promo_type,scope,fixed_amount_cents) VALUES(?,'FIXED_AMOUNT','SELECTED_PRODUCTS',100)", [`SCAN-${suffix}`]); promotion = promo.insertId;
     await db.execute('INSERT INTO promotion_products(promotion_id,product_id) VALUES(?,?)', [promotion, first.insertId]);
     async function session(role) {
@@ -40,6 +42,7 @@ test('scan HTTP/SQL: exact normalized codes, promotions, ambiguity, visibility a
     assert.equal((await scan({ code }, token, '?status=all')).status, 400);
     for (const value of [{ code: 'x' }, { code: 'x'.repeat(129) }, { code: code + '\n' }, { code, branch_id: 1 }]) assert.equal((await scan(value)).status, 400);
     const [second] = await db.execute('INSERT INTO products(internal_code,barcode,common_name,category_id,price_cents) VALUES(?,?,?,?,1000)', [`SECOND-${suffix}`, code, 'Demo duplicado', categories[1]]); products.push(second.insertId);
+    await asLegacyFixture(db, second.insertId); // Historical-product fixture; new products remain PENDING by default.
     assert.equal((await scan({ code })).data.error, 'PRODUCT_SCAN_CODE_AMBIGUOUS'); // includes inactive-category matches, fail closed
     await db.execute('UPDATE products SET is_active=0 WHERE id=?', [second.insertId]);
     assert.equal((await scan({ code })).data.item.id, first.insertId);

@@ -1,3 +1,4 @@
+import { asLegacyFixture } from './helpers/legacy-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
@@ -18,6 +19,7 @@ test('reports HTTP/SQL: payment day, exact discounts, snapshots, paid-only ranki
     }
     const owner = await user('OWNER'), manager = await user('MANAGER'), seller = await user('SALES');
     const [p] = await db.execute('INSERT INTO products(internal_code,common_name,category_id,price_cents) VALUES(?,?,1,999)', [`REP-${suffix}`, 'Nombre actual']); product = p.insertId;
+    await asLegacyFixture(db, p.insertId); // Historical-product fixture; new products remain PENDING by default.
     async function sale(branch, status, day, payDay, amount = 180) {
       const [s] = await db.execute('INSERT INTO sales(folio,branch_id,created_by,status,subtotal_cents,discount_cents,total_cents,created_at) VALUES(?,?,?,?,200,20,180,?)', [`REP-${suffix}-${sales.length}`, branch, users[0], status, day]); sales.push(s.insertId);
       await db.execute('INSERT INTO sale_items(sale_id,product_id,product_name,internal_code,quantity,unit_price_cents,list_price_cents,line_total_cents) VALUES(?,?,?,?,2,100,150,200)', [s.insertId, product, 'Nombre histórico', 'COD-HIST']);

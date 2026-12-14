@@ -1,3 +1,4 @@
+import { asLegacyFixture } from './helpers/legacy-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
@@ -28,6 +29,7 @@ test('cashier desk opt-in: accurate origin, legacy shape, both folios, branch sc
     const products = [];
     for (const [i, [name, price]] of [['Monstera deliciosa', 25000], ['Sansevieria', 18000], ['Echeveria', 8500]].entries()) {
       const [p] = await db.execute('INSERT INTO products(internal_code,common_name,category_id,price_cents) VALUES(?,?,1,?)', [`UI5-${suffix}-${i}`, name, price]);
+      await asLegacyFixture(db, p.insertId); // Historical-product fixture; new products remain PENDING by default.
       products.push(p.insertId);
       assert.equal((await call('/api/v1/inventory/receptions', tokens[0], { product_id: p.insertId, quantity: '100', notes: 'Conteo ficticio' })).status, 201);
     }
