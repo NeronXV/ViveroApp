@@ -12,6 +12,7 @@ No se importa ninguna cuenta, contraseña, UUID ni sesión del entorno anterior.
 | `POST /api/v1/auth/login` | JSON `{email,password}` | `{token_type:"Bearer",access_token,expires_in:3600}` |
 | `GET /api/v1/auth/me` | `Authorization: Bearer <access_token>` | Contexto vigente de usuario, rol, sucursal y capacidades |
 | `POST /api/v1/auth/logout` | Mismo encabezado | `{signed_out:true}`; revoca esa sesión, repetible |
+| `POST /api/v1/auth/refresh` | Mismo encabezado, sin cuerpo | `{schema_version:1,expires_in}`; extiende la misma sesión (ver abajo) |
 
 Login inválido, cuenta inexistente o inactiva: 401 `INVALID_CREDENTIALS`.
 Token ausente, falsificado, vencido o revocado: 401 `UNAUTHORIZED`.
@@ -64,9 +65,13 @@ crean sus endpoints ni sustituyen sus reglas transaccionales.
 - Para crear credenciales se exigen 15–128 caracteres. No se recorta ni normaliza
   la contraseña. El email se normaliza a minúsculas y admite direcciones ASCII.
 - Token opaco aleatorio de 32 bytes. Solo su SHA-256 se almacena en
-  `auth_sessions`, con vencimiento absoluto de una hora. No hay refresh token;
-  al vencer se necesita otro login. Una contraseña válida puede abrir más de
-  una sesión; logout revoca únicamente la presentada.
+  `auth_sessions`. Vence una hora después del login. `POST /auth/refresh`
+  mueve el vencimiento a una hora desde ahora con el mismo token, nunca más de
+  12 horas desde el login y nunca lo acorta; `expires_in` es lo que queda
+  (1–3600 s). Una sesión vencida o revocada no se renueva: 401 `UNAUTHORIZED`.
+  Requiere la migración 046 (`UPDATE (expires_at)` para la cuenta del API).
+  Una contraseña válida puede abrir más de una sesión; logout revoca
+  únicamente la presentada.
 - Un trigger revoca todas las sesiones si cambia la contraseña o el estado activo
   del usuario. Reactivar la cuenta no revive los tokens anteriores. Cambiar rol,
   permisos o sucursal se refleja en la siguiente operación sin volver a iniciar sesión.

@@ -904,6 +904,19 @@ test('real sessions: current permissions, expiry, logout and account/password re
     token = await login(owner.email);
     await db.execute("UPDATE auth_sessions SET created_at = DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 2 HOUR), expires_at = DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 HOUR) WHERE token_hash = ?", [sessionDigest(token)]);
     assert.equal((await request('/api/v1/auth/me')).status, 401);
+    assert.equal((await request('/api/v1/auth/refresh', 'POST')).status, 401); // Expired cannot be revived.
+    token = await login(owner.email);
+    await db.execute('UPDATE auth_sessions SET expires_at = DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 5 MINUTE) WHERE token_hash = ?', [sessionDigest(token)]);
+    const renewed = await request('/api/v1/auth/refresh', 'POST');
+    assert.equal(renewed.status, 200);
+    assert.ok(renewed.data.expires_in > 3500 && renewed.data.expires_in <= 3600);
+    assert.equal((await request('/api/v1/auth/me')).status, 200); // Same token stays valid.
+    await db.execute('UPDATE auth_sessions SET created_at = DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 715 MINUTE), expires_at = DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 1 MINUTE) WHERE token_hash = ?', [sessionDigest(token)]);
+    const capped = await request('/api/v1/auth/refresh', 'POST');
+    assert.equal(capped.status, 200);
+    assert.ok(capped.data.expires_in > 200 && capped.data.expires_in <= 300); // 12 h from login.
+    assert.equal((await request('/api/v1/auth/logout', 'POST')).status, 200);
+    assert.equal((await request('/api/v1/auth/refresh', 'POST')).status, 401);
     await login(owner.email);
     assert.equal((await request('/api/v1/auth/logout', 'POST')).status, 200);
     assert.equal((await request('/api/v1/auth/logout', 'POST')).status, 200);

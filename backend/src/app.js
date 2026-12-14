@@ -597,6 +597,9 @@ export function createApp({ db, auth = createAuth(db), imageStore, webOrigin = n
       if (url.pathname === '/api/v1/auth/me' && method === 'GET') {
         return send(200, await auth.withAccess(request, [], async (_connection, context) => context));
       }
+      if (url.pathname === '/api/v1/auth/refresh' && method === 'POST') {
+        return send(200, await auth.refresh(request));
+      }
       if (url.pathname === '/api/v1/auth/logout' && method === 'POST') {
         return send(200, await auth.logout(request));
       }
