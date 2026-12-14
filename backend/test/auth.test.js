@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { hashPassword, verifyPassword, validateCredentials } from '../src/auth/password.js';
-import { accessContext, bearerToken, requireCapabilities, sessionDigest, transaction } from '../src/auth/service.js';
+import { accessContext, bearerToken, createAuth, requireCapabilities, sessionDigest, transaction } from '../src/auth/service.js';
 import { createApp } from '../src/app.js';
 
 const actor = {
@@ -120,4 +120,52 @@ test('HTTP enforces price permissions before writes while allowing unchanged pri
   assert.equal(unchanged.status, 200);
   assert.equal(writes, 1);
   assert.equal(audits, 1);
+});
+
+test('refresh slides the same session within its absolute cap and rejects revoked or inactive sessions', async () => {
+  const token = randomBytes(32).toString('base64url');
+  const request = { headers: { authorization: `Bearer ${token}` } };
+  const run = async ({ row, remaining = 3600 }) => {
+    const events = [];
+    const db = { getConnection: async () => ({
+      execute: async (sql, params) => {
+        if (sql.includes('FOR UPDATE')) { events.push('lock'); assert.deepEqual(params, [sessionDigest(token)]); return [[row].filter(Boolean)]; }
+        if (sql.startsWith('UPDATE auth_sessions')) { events.push(sql.replace(/\s+/g, ' ')); return [{ affectedRows: 1 }]; }
+        events.push('remaining'); return [[{ remaining }]];
+      },
+      beginTransaction: async () => events.push('begin'), commit: async () => events.push('commit'),
+      rollback: async () => events.push('rollback'), release: () => events.push('release'),
+    }) };
+    return { events, result: createAuth(db).refresh(request) };
+  };
+  const ok = await run({ row: { id: 7, is_active: 1 } });
+  assert.deepEqual(await ok.result, { schema_version: 1, expires_in: 3600 });
+  const update = ok.events.find(event => event.startsWith('UPDATE'));
+  assert.match(update, /GREATEST\(expires_at, LEAST\( DATE_ADD\(UTC_TIMESTAMP\(6\), INTERVAL 3600 SECOND\), DATE_ADD\(created_at, INTERVAL 12 HOUR\)\)\) WHERE id = \?/);
+  assert.deepEqual(ok.events.filter(event => !event.startsWith('UPDATE')), ['begin', 'lock', 'remaining', 'commit', 'release']);
+  const capped = await run({ row: { id: 7, is_active: 1 }, remaining: 600 });
+  assert.equal((await capped.result).expires_in, 600);
+  for (const scenario of [{ row: null }, { row: { id: 7, is_active: 0 } }, { row: { id: 7, is_active: 1 }, remaining: 0 }]) {
+    const rejected = await run(scenario);
+    await assert.rejects(rejected.result, { status: 401 });
+    assert.ok(rejected.events.includes('rollback'));
+    assert.ok(!rejected.events.includes('commit'));
+  }
+  await assert.rejects(createAuth({}).refresh({ headers: { authorization: 'Bearer short' } }), { status: 401 });
+});
+
+test('HTTP refresh is POST-only and returns the renewed lifetime', async t => {
+  let calls = 0;
+  const auth = { refresh: async request => { bearerToken(request); calls++; return { schema_version: 1, expires_in: 3600 }; } };
+  const server = createApp({ db: {}, auth }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/api/v1/auth/refresh`;
+  const headers = { Authorization: `Bearer ${'r'.repeat(43)}` };
+  const renewed = await fetch(url, { method: 'POST', headers });
+  assert.equal(renewed.status, 200);
+  assert.deepEqual(await renewed.json(), { schema_version: 1, expires_in: 3600 });
+  assert.equal((await fetch(url, { method: 'POST' })).status, 401);
+  assert.notEqual((await fetch(url, { headers })).status, 200);
+  assert.equal(calls, 1);
 });

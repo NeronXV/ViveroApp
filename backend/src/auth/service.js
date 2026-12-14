@@ -4,6 +4,8 @@ import { validateCredentials, verifyPassword } from './password.js';
 
 export const sessionDigest = value => createHash('sha256').update(value).digest();
 export const SESSION_SECONDS = 3600;
+// Refresh slides expiry by SESSION_SECONDS, never beyond this from login.
+export const SESSION_MAX_HOURS = 12;
 
 export function bearerToken(request) {
   const match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? '');
@@ -127,6 +129,28 @@ export function createAuth(db) {
         if (required.length) requireCapabilities(context, required);
         return action(connection, context);
       }, options);
+    },
+    async refresh(request) {
+      const hash = sessionDigest(bearerToken(request));
+      return transaction(db, async connection => {
+        const [[row]] = await connection.execute(
+          `SELECT s.id, u.is_active FROM auth_sessions s JOIN users u ON u.id = s.user_id
+           WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP(6) FOR UPDATE`, [hash],
+        );
+        if (!row?.is_active) throw new ApiError(401, 'UNAUTHORIZED');
+        // Same token: requests in flight stay valid. Never shortens a session.
+        await connection.execute(
+          `UPDATE auth_sessions SET expires_at = GREATEST(expires_at, LEAST(
+             DATE_ADD(UTC_TIMESTAMP(6), INTERVAL ${SESSION_SECONDS} SECOND),
+             DATE_ADD(created_at, INTERVAL ${SESSION_MAX_HOURS} HOUR))) WHERE id = ?`, [row.id],
+        );
+        const [[session]] = await connection.execute(
+          'SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(6), expires_at) AS remaining FROM auth_sessions WHERE id = ?', [row.id],
+        );
+        const remaining = Number(session?.remaining);
+        if (!Number.isInteger(remaining) || remaining < 1) throw new ApiError(401, 'UNAUTHORIZED');
+        return { schema_version: 1, expires_in: Math.min(remaining, SESSION_SECONDS) };
+      });
     },
     async logout(request) {
       const hash = sessionDigest(bearerToken(request));
