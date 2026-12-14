@@ -26,6 +26,10 @@ interface BackendSaleEmitter {
     suspend fun quoteCart(cart: BackendCartSnapshot): PreparedBackendSale
     suspend fun quoteCart(cart: BackendCartSnapshot, patioNote: String?): PreparedBackendSale =
         if (patioNote.isNullOrBlank()) quoteCart(cart) else throw UnsupportedOperationException("La nota de patio no está disponible.")
+    suspend fun quoteCart(cart: BackendCartSnapshot, patioNote: String?, customerId: Long?): PreparedBackendSale =
+        if (customerId == null) quoteCart(cart, patioNote) else throw UnsupportedOperationException("Cliente no disponible.")
+    suspend fun identifyCustomer(code: String): BackendSaleCustomer =
+        throw UnsupportedOperationException("Identificación de clientes no disponible.")
     suspend fun send(prepared: PreparedBackendSale): BackendSaleEmission
     suspend fun resume(localId: Long): BackendSaleEmission
     suspend fun pending(): List<Long>

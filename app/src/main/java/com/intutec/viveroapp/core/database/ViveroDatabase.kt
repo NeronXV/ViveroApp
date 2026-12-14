@@ -41,7 +41,7 @@ import com.intutec.viveroapp.feature.inventory.data.local.BackendInventoryAttemp
         BackendPaymentAttemptEntity::class,
         BackendInventoryAttemptEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class ViveroDatabase : RoomDatabase() {
@@ -54,6 +54,11 @@ abstract class ViveroDatabase : RoomDatabase() {
     abstract fun cashierPaymentAttemptDao(): CashierPaymentAttemptDao
 
     companion object {
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE backend_sale_attempts ADD COLUMN customer_id INTEGER")
+            }
+        }
         val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE backend_sale_attempts ADD COLUMN patio_note TEXT")

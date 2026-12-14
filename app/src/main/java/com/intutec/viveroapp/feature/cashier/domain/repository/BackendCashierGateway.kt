@@ -24,6 +24,8 @@ class BackendPaymentNotFound : IllegalStateException("No se encontró el resulta
 interface BackendCashierPaymentRepository {
     suspend fun pending(): List<BackendPendingPayment>
     suspend fun start(sale: Long, method: String, received: Long?, reference: String?): BackendPaymentReceipt
+    suspend fun start(sale: Long, method: String, received: Long?, reference: String?, customerId: Long?): BackendPaymentReceipt =
+        if (customerId == null) start(sale, method, received, reference) else throw UnsupportedOperationException("Cliente no disponible.")
     suspend fun recover(id: Long): BackendPaymentReceipt
     suspend fun retry(id: Long): BackendPaymentReceipt
     suspend fun retire(id: Long): BackendPaymentRetirement

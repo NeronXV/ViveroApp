@@ -71,8 +71,9 @@ class BackendCashierPaymentsTest {
         val sessions = SessionStore(); activeBackend(sessions); val dao = Dao(); val remote = Remote(dao)
         remote.error = IllegalStateException("lost response")
         val service = BackendCashierPayments(sessions, dao, remote)
-        try { service.start(5, "CASH", 600, null) } catch (_: IllegalStateException) { }
+        try { service.start(5, "CASH", 600, null, customerId = 37) } catch (_: IllegalStateException) { }
         val original = dao.rows.getValue(1)
+        assertTrue(original.body.contains("\"customer_id\":37"))
         remote.error = null; remote.recoverError = BackendPaymentNotFound()
         assertEquals(6L, service.retry(1).id)
         assertEquals(original.key, remote.submittedKey); assertEquals(original.body, remote.submittedBody)
