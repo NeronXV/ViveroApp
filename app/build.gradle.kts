@@ -63,8 +63,6 @@ android {
         // Public origin only; credentials and sessions never belong in BuildConfig.
         buildConfigField("String", "BACKEND_API_URL", "\"${localString("BACKEND_API_URL")}\"")
         buildConfigField("String", "BACKEND_WEB_URL", "\"${localString("BACKEND_WEB_URL")}\"")
-        buildConfigField("String", "SUPABASE_URL", "\"\"")
-        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"\"")
         buildConfigField("String", "AUTH_REDIRECT_URL", "\"\"")
         buildConfigField("boolean", "NATIVE_OPERATIONS_ENABLED", "true")
     }
@@ -135,10 +133,6 @@ dependencies {
     implementation(libs.androidx.hilt.lifecycle.viewmodel.compose)
     implementation(libs.hilt.android)
     implementation(libs.kotlinx.serialization.json)
-    implementation(platform(libs.supabase.bom))
-    implementation(libs.supabase.auth)
-    implementation(libs.supabase.postgrest)
-    implementation(libs.supabase.storage)
     implementation(libs.ktor.client.okhttp)
     implementation(libs.coil.compose)
     implementation(libs.androidx.exifinterface)

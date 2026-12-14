@@ -42,12 +42,10 @@ class AndroidOperationalSafetyTest {
         assertTrue("CREATE_SALES" in store.backend.value.context!!.capabilities)
     }
 
-    @Test fun normalBuildRequiresProductionHttpsAndHasNoSupabaseCredentials() {
+    @Test fun normalBuildRequiresProductionHttps() {
         assertTrue(BuildConfig.NATIVE_OPERATIONS_ENABLED)
         assertTrue(BuildConfig.BUILD_TYPE in setOf("debug","release"))
         assertEquals("https://viverodulcinea.bajastack.network",backendApiOrigin(BuildConfig.BACKEND_API_URL,false))
         assertEquals(BuildConfig.BACKEND_API_URL,BuildConfig.BACKEND_WEB_URL)
-        assertEquals("",BuildConfig.SUPABASE_URL)
-        assertEquals("",BuildConfig.SUPABASE_PUBLISHABLE_KEY)
     }
 }

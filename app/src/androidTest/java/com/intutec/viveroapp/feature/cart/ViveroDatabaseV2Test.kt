@@ -13,14 +13,6 @@ import com.intutec.viveroapp.feature.cart.data.local.CartHeaderEntity
 import com.intutec.viveroapp.feature.cart.data.local.CartItemEntity
 import com.intutec.viveroapp.feature.cart.data.local.SaleEntity
 import com.intutec.viveroapp.feature.cart.data.local.SaleItemEntity
-import com.intutec.viveroapp.feature.cart.data.repository.RoomCartRepository
-import com.intutec.viveroapp.core.model.UserRole
-import com.intutec.viveroapp.core.security.RolePermissions
-import com.intutec.viveroapp.core.session.SessionMode
-import com.intutec.viveroapp.core.session.UserBranch
-import com.intutec.viveroapp.core.session.UserSession
-import com.intutec.viveroapp.feature.catalog.domain.model.Category
-import com.intutec.viveroapp.feature.catalog.domain.model.Product
 import com.intutec.viveroapp.feature.cashier.data.local.CashierPaymentAttemptEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -31,7 +23,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.Instant
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -90,30 +81,6 @@ class ViveroDatabaseV2Test {
     }
 
     @Test
-    fun createsStableUuidAndFolioPersistsUnknownStockItemAndClearsCartAtomically() = runBlocking {
-        val database = openVersion2(databaseName("persist"))
-        try {
-            val dao = database.cartDao()
-            val repository = RoomCartRepository(dao)
-
-            repository.addProduct(remoteProduct()).getOrThrow()
-            val ticket = repository.createPendingSale(remoteSession()).getOrThrow()
-
-            assertNull(dao.getCart(CART_ID))
-            assertEquals(ticket.id, UUID.fromString(ticket.id).toString())
-            assertTrue(ticket.folio.matches(Regex("^VD-[0-9]{6}-[A-F0-9]{6}$")))
-            val persisted = dao.getSale(ticket.id)
-            assertEquals(ticket.folio, persisted?.sale?.folio)
-            assertEquals(1, persisted?.items?.size)
-            assertTrue(persisted?.items?.single()?.stockKnown == false)
-            assertEquals("PENDING", persisted?.sale?.syncState)
-            assertEquals(BRANCH_ID, persisted?.sale?.branchId)
-        } finally {
-            database.close()
-        }
-    }
-
-    @Test
     fun failedSaleInsertKeepsCartAndItems() = runBlocking {
         val database = openVersion2(databaseName("atomic_failure"))
         try {
@@ -129,22 +96,6 @@ class ViveroDatabaseV2Test {
             assertTrue(result.isFailure)
             assertEquals(1, dao.getCart(CART_ID)?.items?.size)
             assertNull(dao.getSale(SALE_ID))
-        } finally {
-            database.close()
-        }
-    }
-
-    @Test
-    fun demoProductIdIsRejectedAndCartRemainsIntact() = runBlocking {
-        val database = openVersion2(databaseName("demo_product"))
-        try {
-            val repository = RoomCartRepository(database.cartDao())
-            repository.addProduct(remoteProduct().copy(id = "monstera", stockAvailable = 4, stockKnown = true)).getOrThrow()
-
-            val result = repository.createPendingSale(remoteSession())
-
-            assertTrue(result.isFailure)
-            assertEquals(1, database.cartDao().getCart(CART_ID)?.items?.size)
         } finally {
             database.close()
         }
@@ -432,40 +383,6 @@ class ViveroDatabaseV2Test {
         createdAtEpochMs = 1_000,
         updatedAtEpochMs = 1_000,
         lastErrorCode = null,
-    )
-
-    private fun remoteSession() = UserSession(
-        userId = USER_ID,
-        email = "",
-        fullName = "Owner",
-        role = UserRole.OWNER,
-        capabilities = RolePermissions.permissionsFor(UserRole.OWNER),
-        branch = UserBranch(BRANCH_ID, "CENTRO", "Sucursal Centro", true),
-        mode = SessionMode.REMOTE,
-    )
-
-    private fun remoteProduct() = Product(
-        id = PRODUCT_ID,
-        internalCode = "P-1",
-        barcode = null,
-        commonName = "Producto remoto",
-        scientificName = null,
-        description = "",
-        category = Category("55555555-5555-4555-8555-555555555555", "Categoría"),
-        priceCents = 100,
-        wholesalePriceCents = null,
-        unit = "pieza",
-        stockAvailable = 0,
-        minimumStock = 0,
-        imageKey = "",
-        wateringAdvice = "",
-        lightType = "",
-        recommendedClimate = "",
-        isActive = true,
-        promotion = null,
-        createdAt = Instant.EPOCH,
-        updatedAt = Instant.EPOCH,
-        stockKnown = false,
     )
 
     companion object {

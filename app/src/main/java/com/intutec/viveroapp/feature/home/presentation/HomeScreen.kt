@@ -37,7 +37,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,19 +56,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.intutec.viveroapp.core.common.UiState
 import com.intutec.viveroapp.core.common.asMxn
 import com.intutec.viveroapp.core.designsystem.DulcineaWordmark
 import com.intutec.viveroapp.core.model.UserRole
 import com.intutec.viveroapp.core.session.SessionMode
-import com.intutec.viveroapp.feature.cart.domain.model.Cart
-import com.intutec.viveroapp.feature.cart.domain.model.CartItem
 import com.intutec.viveroapp.feature.home.domain.model.Dashboard
 import com.intutec.viveroapp.feature.home.domain.model.DashboardModule
 import com.intutec.viveroapp.ui.theme.ViveroAppTheme
-import java.time.Instant
 
 import androidx.compose.ui.graphics.Brush
 
@@ -83,35 +76,6 @@ private val Ink = Color(0xFF0F281E)
 private val Paper = Color(0xFFFFFFFF)
 private val Muted = Color(0xFF4A6359)
 private val SoftBorder = Color(0xFFE5ECE8)
-
-@Composable
-fun HomeScreenRoute(
-    onCatalogClick: () -> Unit,
-    onCartClick: () -> Unit,
-    onCashierClick: () -> Unit,
-    onInventoryClick: () -> Unit,
-    onReportsClick: () -> Unit,
-    onMySalesClick: () -> Unit,
-    onProfileClick: () -> Unit,
-    onProductsClick: () -> Unit,
-    onStaffClick: () -> Unit,
-    viewModel: HomeViewModel = hiltViewModel(),
-) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    HomeScreen(
-        state = state,
-        onRetry = viewModel::retry,
-        onCatalogClick = onCatalogClick,
-        onCartClick = onCartClick,
-        onCashierClick = onCashierClick,
-        onInventoryClick = onInventoryClick,
-        onReportsClick = onReportsClick,
-        onMySalesClick = onMySalesClick,
-        onProfileClick = onProfileClick,
-        onProductsClick = onProductsClick,
-        onStaffClick = onStaffClick,
-    )
-}
 
 internal fun onHomeModuleClick(
     module: DashboardModule,
@@ -133,47 +97,6 @@ internal fun onHomeModuleClick(
         "mysales" -> onMySalesClick()
         "products" -> onProductsClick()
         "staff" -> onStaffClick()
-    }
-}
-
-@Composable
-fun HomeScreen(
-    state: UiState<HomeContent>,
-    onRetry: () -> Unit,
-    onCatalogClick: () -> Unit,
-    onCartClick: () -> Unit,
-    onCashierClick: () -> Unit,
-    onInventoryClick: () -> Unit,
-    onReportsClick: () -> Unit = {},
-    onMySalesClick: () -> Unit = {},
-    onProfileClick: () -> Unit = {},
-    onProductsClick: () -> Unit = {},
-    onStaffClick: () -> Unit = {},
-) {
-    Scaffold(containerColor = Cream) { padding ->
-        Box(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentAlignment = Alignment.Center,
-        ) {
-            when (state) {
-                UiState.Loading -> LoadingContent()
-                is UiState.Empty -> MessageContent(state.message, onRetry)
-                is UiState.Error -> MessageContent(state.message, onRetry)
-                is UiState.Success -> DashboardContent(
-                    dashboard = state.data.dashboard,
-                    cart = HomeCartSummary(state.data.cart.itemCount, state.data.cart.totalCents),
-                    onCatalogClick = onCatalogClick,
-                    onCartClick = onCartClick,
-                    onCashierClick = onCashierClick,
-                    onInventoryClick = onInventoryClick,
-                    onReportsClick = onReportsClick,
-                    onMySalesClick = onMySalesClick,
-                    onProfileClick = onProfileClick,
-                    onProductsClick = onProductsClick,
-                    onStaffClick = onStaffClick,
-                )
-            }
-        }
     }
 }
 
@@ -590,26 +513,6 @@ private fun <T> GridRows(items: List<T>, columns: Int, gap: Dp, content: @Compos
     }
 }
 
-@Composable
-private fun LoadingContent() {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        CircularProgressIndicator(color = Forest)
-        Text("Preparando tu espacio de trabajo…", color = Ink)
-    }
-}
-
-@Composable
-private fun MessageContent(message: String, onRetry: () -> Unit) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.padding(24.dp),
-    ) {
-        Text(message, style = MaterialTheme.typography.titleMedium, color = Ink)
-        Button(onClick = onRetry) { Text("Reintentar") }
-    }
-}
-
 private fun previewDashboard(
     role: UserRole,
     canCreateSales: Boolean,
@@ -626,44 +529,13 @@ private fun previewDashboard(
     },
 )
 
-private fun previewCart(hasItems: Boolean) = if (!hasItems) {
-    Cart(updatedAt = Instant.EPOCH)
-} else {
-    Cart(
-        items = listOf(
-            CartItem(
-                productId = "00000000-0000-4000-8000-000000000001",
-                internalCode = "PREVIEW-001",
-                name = "Producto de preview",
-                imageKey = "",
-                unit = "pieza",
-                listPriceCents = 10_000,
-                unitPriceCents = 10_000,
-                quantity = 2,
-                stockAvailable = 0,
-                stockKnown = false,
-            ),
-        ),
-        updatedAt = Instant.EPOCH,
-    )
-}
+private fun previewCart(hasItems: Boolean) =
+    if (hasItems) HomeCartSummary(itemCount = 2, totalCents = 20_000) else HomeCartSummary()
 
 @Composable
-private fun HomePreview(dashboard: Dashboard, cart: Cart) {
+private fun HomePreview(dashboard: Dashboard, cart: HomeCartSummary) {
     ViveroAppTheme(darkTheme = false) {
-        HomeScreen(
-            state = UiState.Success(HomeContent(dashboard, cart)),
-            onRetry = {},
-            onCatalogClick = {},
-            onCartClick = {},
-            onCashierClick = {},
-            onInventoryClick = {},
-            onReportsClick = {},
-            onMySalesClick = {},
-            onProfileClick = {},
-            onProductsClick = {},
-            onStaffClick = {},
-        )
+        HomeDashboard(dashboard, cart, {}, {}, {}, {}, {}, {}, {}, {}, {})
     }
 }
 
