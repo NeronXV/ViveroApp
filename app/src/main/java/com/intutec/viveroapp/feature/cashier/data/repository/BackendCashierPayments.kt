@@ -2,6 +2,7 @@ package com.intutec.viveroapp.feature.cashier.data.repository
 
 import com.intutec.viveroapp.core.session.*
 import com.intutec.viveroapp.feature.cart.domain.repository.BackendSaleIdentity
+import com.intutec.viveroapp.feature.cart.domain.repository.MAX_BACKEND_ID
 import com.intutec.viveroapp.feature.cashier.data.local.*
 import com.intutec.viveroapp.feature.cashier.domain.repository.*
 import javax.inject.Inject
@@ -24,9 +25,12 @@ class BackendCashierPayments @Inject constructor(private val sessions: SessionSt
         return Access(session.token, BackendSaleIdentity(session.userId, requireNotNull(state.context?.branch).id))
     }
     override suspend fun pending(): List<BackendPendingPayment> { val who = access(); val rows = dao.pending(who.identity.userId, who.identity.branchId); check(access() == who); return rows.map { BackendPendingPayment(it.id, it.saleId, it.state) } }
-    override suspend fun start(sale: Long, method: String, received: Long?, reference: String?): BackendPaymentReceipt = exclusive {
+    override suspend fun start(sale: Long, method: String, received: Long?, reference: String?): BackendPaymentReceipt =
+        start(sale, method, received, reference, null)
+    override suspend fun start(sale: Long, method: String, received: Long?, reference: String?, customerId: Long?): BackendPaymentReceipt = exclusive {
         val who = access(); check(dao.pending(who.identity.userId, who.identity.branchId).isEmpty()) { "Recupera el pago pendiente antes de iniciar otro." }
         require(method in setOf("CASH", "CARD", "TRANSFER"))
+        require(customerId == null || customerId in 1..MAX_BACKEND_ID)
         require(if (method == "CASH") received != null && received in 1..9007199254740991L && reference == null else received == null)
         val normalizedReference = reference?.trim()?.ifBlank { null }
         require(method != "TRANSFER" || normalizedReference != null)
@@ -37,7 +41,13 @@ class BackendCashierPayments @Inject constructor(private val sessions: SessionSt
         val claim = remote.claim(who.token, who.identity, sale)
         check(claim.identity == who.identity && claim.saleId == sale && Regex("^[a-f0-9]{64}$").matches(claim.token))
         check(access() == who) { "La sesión cambió antes de guardar el cobro." }
-        val body = buildJsonObject { put("claim_token", claim.token); put("method", method); put("amount_received_cents", received?.let(::JsonPrimitive) ?: JsonNull); put("reference", normalizedReference?.let(::JsonPrimitive) ?: JsonNull) }.toString()
+        val body = buildJsonObject {
+            put("claim_token", claim.token)
+            put("method", method)
+            put("amount_received_cents", received?.let(::JsonPrimitive) ?: JsonNull)
+            put("reference", normalizedReference?.let(::JsonPrimitive) ?: JsonNull)
+            customerId?.let { put("customer_id", it) }
+        }.toString()
         val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it.toInt() and 255) }
         val id = withContext(NonCancellable) { dao.enqueue(BackendPaymentAttemptEntity(key = key, actorId = who.identity.userId, branchId = who.identity.branchId, saleId = sale, body = body)) }
         settle(id, who, recovery = false)

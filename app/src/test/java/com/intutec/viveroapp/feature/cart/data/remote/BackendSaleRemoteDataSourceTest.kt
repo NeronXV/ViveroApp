@@ -57,6 +57,26 @@ class BackendSaleRemoteDataSourceTest {
         assertThrows(IllegalArgumentException::class.java) { BackendSaleAttempt.create(identity, lines, 900, "Línea\nextra") }
         assertThrows(IllegalArgumentException::class.java) { BackendSaleAttempt.create(identity, lines, 900, "\uD800") }
     }
+    @Test fun sendsConfirmedCustomerIdInSalePayload() = runTest {
+        val fake = Fake(BackendApiResponse(201, receipt()))
+        val source = BackendSaleRemoteDataSource(fake)
+        val saved = BackendSaleAttempt.restore(identity, "c".repeat(64), lines, 900, customerId = 37)
+        source.submit(token, saved)
+        val body = Json.parseToJsonElement(fake.body).jsonObject
+        assertEquals(kotlinx.serialization.json.JsonPrimitive(37L), body["customer_id"])
+        assertEquals(saved.key, fake.headers["Idempotency-Key"])
+    }
+    @Test fun customerIdentificationIsScopedToTheCurrentOperation() = runTest {
+        val fake = Fake(BackendApiResponse(200, """{"schema_version":1,"customer":{"id":37,"full_name":"Cliente local"}}"""))
+        val source = BackendSaleRemoteDataSource(fake)
+        assertEquals(37L, source.identifyCustomer(token, identity, "37").id)
+        assertEquals("/api/v1/customers/identify", fake.path)
+        val qr = "VD-C:" + "a".repeat(32)
+        assertEquals("Cliente local", source.identifyCustomer(token, identity, qr, saleId = 7).name)
+        assertEquals("/api/v1/cashier/sales/7/identify-customer", fake.path)
+        assertEquals(qr, Json.parseToJsonElement(fake.body).jsonObject["code"]?.jsonPrimitive?.content)
+        assertEquals("3", fake.headers["X-Expected-Branch-Id"])
+    }
     @Test fun rejectsWrongIdentityUnsafeMoneyAndUnknownFieldsAfterWriteAsUncertain() = runTest {
         for (body in listOf(receipt().replace("\"created_by\":2", "\"created_by\":8"), receipt().replace("\"total_cents\":900", "\"total_cents\":901"), receipt().replace("\"id\":9", "\"id\":\"9\""), receipt().dropLast(1) + ",\"extra\":1}")) {
             val source = BackendSaleRemoteDataSource(Fake(BackendApiResponse(201, body)))

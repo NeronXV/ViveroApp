@@ -4,6 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.intutec.viveroapp.core.session.*
 import com.intutec.viveroapp.feature.cashier.domain.repository.*
+import com.intutec.viveroapp.feature.cart.domain.repository.BackendSaleCustomer
+import com.intutec.viveroapp.feature.cart.domain.repository.BackendSaleException
+import com.intutec.viveroapp.feature.cart.domain.repository.BackendSaleGateway
+import com.intutec.viveroapp.feature.cart.domain.repository.BackendSaleIdentity
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -16,10 +20,11 @@ import kotlinx.coroutines.launch
 
 data class BackendCashierUiState(val enabled: Boolean = false, val loading: Boolean = false, val working: Boolean = false,
     val sales: List<BackendCashierSale> = emptyList(), val next: Long? = null, val pending: List<BackendPendingPayment> = emptyList(),
-    val receipt: BackendPaymentReceipt? = null, val error: String? = null, val message: String? = null)
+    val receipt: BackendPaymentReceipt? = null, val error: String? = null, val message: String? = null,
+    val customerCandidate: BackendSaleCustomer? = null, val customerError: String? = null)
 @HiltViewModel
 class BackendCashierViewModel @Inject constructor(private val sessions: SessionStore, private val remote: BackendCashierGateway,
-    private val payments: BackendCashierPaymentRepository) : ViewModel() {
+    private val payments: BackendCashierPaymentRepository, private val salesGateway: BackendSaleGateway) : ViewModel() {
     private val _state = MutableStateFlow(BackendCashierUiState())
     val state = _state.asStateFlow()
     private var generation = 0L
@@ -41,9 +46,30 @@ class BackendCashierViewModel @Inject constructor(private val sessions: SessionS
         catch (_: Exception) { if (revision == generation) _state.update { it.copy(loading = false, error = "No se pudo actualizar Caja. Consulta antes de operar.") } }
     }
     fun refresh(more: Boolean = false) = act { revision -> load(revision, more) }
-    fun pay(sale: Long, method: String, amount: String, reference: String) = act { revision ->
+    fun resetCustomerLookup() {
+        if (!_state.value.working) _state.update { it.copy(customerCandidate = null, customerError = null) }
+    }
+    fun identifyCustomer(sale: Long, code: String) = act { revision ->
+        val current = sessions.backend.value
+        val session = current.authorizedSession("OPERATE_CASHIER", true) ?: return@act
+        val identity = BackendSaleIdentity(session.userId, requireNotNull(current.context?.branch).id)
+        _state.update { it.copy(customerCandidate = null, customerError = null) }
+        try {
+            val customer = salesGateway.identifyCustomer(session.token, identity, code.trim(), sale)
+            if (revision == generation) _state.update { it.copy(customerCandidate = customer) }
+        } catch (error: BackendSaleException) {
+            val message = when (error.code) {
+                "SALE_CUSTOMER_MISMATCH" -> "La venta ya está asignada a otro cliente."
+                "CUSTOMER_NOT_FOUND" -> "No encontramos un cliente activo con ese código."
+                "CUSTOMER_CODE_INVALID", "INVALID_ID" -> "El QR o número de cliente no es válido."
+                else -> "No se pudo consultar la ficha de esta venta. Intenta de nuevo."
+            }
+            if (revision == generation) _state.update { it.copy(customerError = message) }
+        }
+    }
+    fun pay(sale: Long, method: String, amount: String, reference: String, customerId: Long? = null) = act { revision ->
         val received = if (method == "CASH") checkNotNull(amount.parseMxnCents()) { "Escribe el efectivo con hasta dos decimales." } else null
-        val result = payments.start(sale, method, received, if (method == "CASH") null else reference.trim().ifBlank { null })
+        val result = payments.start(sale, method, received, if (method == "CASH") null else reference.trim().ifBlank { null }, customerId)
         if (revision == generation) _state.update { it.copy(receipt = result) }
         load(revision)
     }

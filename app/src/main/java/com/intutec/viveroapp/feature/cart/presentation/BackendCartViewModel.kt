@@ -20,6 +20,9 @@ data class BackendCartUiState(val enabled: Boolean = false, val loading: Boolean
     val cart: BackendCartSnapshot? = null, val quote: BackendSaleQuote? = null, val message: String? = null, val error: String? = null,
     val branchName: String = "Sin sucursal", val canViewHistory: Boolean = false,
     val patioNote: String = "",
+    val customer: BackendSaleCustomer? = null,
+    val customerCandidate: BackendSaleCustomer? = null,
+    val customerError: String? = null,
     val journalReady: Boolean = false, val journal: List<BackendSaleJournalEntry> = emptyList(),
     val sent: BackendSaleJournalEntry? = null, val photos: Map<Long, String> = emptyMap(), val pendingIds: List<Long> = emptyList()) {
     val unresolved: List<BackendSaleJournalEntry> get() = journal.filter { it.state in setOf("PENDING", "UNCERTAIN", "SYNCING") }
@@ -48,7 +51,11 @@ class BackendCartViewModel @Inject constructor(private val sessions: SessionStor
                 carts.observe(BackendSaleIdentity(session.userId, requireNotNull(context.context?.branch).id)).collect { cart ->
                 if (generation == revision) {
                     if (prepared?.cart?.let { it.id != cart?.id || it.revision != cart.revision } == true) { prepared = null }
-                    _state.update { it.copy(cart = cart, loading = false, quote = prepared?.quote) }
+                    _state.update {
+                        val keepCustomer = cart?.items?.isNotEmpty() == true && it.cart?.id == cart.id
+                        it.copy(cart = cart, loading = false, quote = prepared?.quote,
+                            customer = it.customer.takeIf { keepCustomer })
+                    }
                     loadPhotos(cart, generation)
                 }
             } } catch (cancelled: CancellationException) { throw cancelled }
@@ -63,11 +70,33 @@ class BackendCartViewModel @Inject constructor(private val sessions: SessionStor
         _state.update { it.copy(patioNote = value) }
     }
     fun dismissQuote() { if (!_state.value.working) { prepared = null; _state.update { it.copy(quote = null) } } }
+    fun resetCustomerLookup() {
+        if (!_state.value.working) _state.update { it.copy(customerCandidate = null, customerError = null) }
+    }
+    fun identifyCustomer(code: String) = act { current ->
+        _state.update { it.copy(customerCandidate = null, customerError = null) }
+        try {
+            val candidate = emitter.identifyCustomer(code.trim())
+            if (current()) _state.update { it.copy(customerCandidate = candidate) }
+        } catch (error: BackendSaleException) {
+            val message = when (error.code) {
+                "CUSTOMER_NOT_FOUND" -> "No encontramos un cliente activo con ese código."
+                "CUSTOMER_CODE_INVALID", "INVALID_ID" -> "El QR o número de cliente no es válido."
+                else -> "No se pudo consultar la ficha. Intenta de nuevo."
+            }
+            if (current()) _state.update { it.copy(customerError = message) }
+        }
+    }
+    fun selectCustomer(customer: BackendSaleCustomer?) {
+        val state = _state.value
+        if (state.working || state.quote != null || (customer != null && customer != state.customerCandidate)) return
+        _state.update { it.copy(customer = customer, customerCandidate = null, customerError = null) }
+    }
     fun quote() {
         val snapshot = _state.value.cart ?: return
         if (snapshot.items.isEmpty() || !_state.value.journalReady || _state.value.hasUnresolved) return
         act { current ->
-            val result = emitter.quoteCart(snapshot, _state.value.patioNote)
+            val result = emitter.quoteCart(snapshot, _state.value.patioNote, _state.value.customer?.id)
             if (current()) { prepared = result; _state.update { it.copy(quote = result.quote) } }
         }
     }
@@ -87,7 +116,7 @@ class BackendCartViewModel @Inject constructor(private val sessions: SessionStor
                 if (current()) {
                     loadJournal(revision)
                     if (current() && result.outcome == BackendSaleEmissionOutcome.Synced) _state.update {
-                        it.copy(sent = it.journal.firstOrNull { row -> row.localId == result.localId && row.receipt != null }, patioNote = "")
+                        it.copy(sent = it.journal.firstOrNull { row -> row.localId == result.localId && row.receipt != null }, patioNote = "", customer = null)
                     }
                 }
             } finally { if (current()) { prepared = null; _state.update { it.copy(quote = null) } } }

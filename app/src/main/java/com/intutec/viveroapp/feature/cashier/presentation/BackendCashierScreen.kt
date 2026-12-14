@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,6 +28,8 @@ import com.intutec.viveroapp.core.session.SessionStore
 import com.intutec.viveroapp.core.session.authorizedSession
 import com.intutec.viveroapp.core.designsystem.*
 import com.intutec.viveroapp.feature.cashier.domain.repository.BackendCashierSale
+import com.intutec.viveroapp.feature.cart.domain.repository.BackendSaleCustomer
+import com.intutec.viveroapp.feature.cart.presentation.SaleCustomerPicker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -34,12 +38,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
-data class PatioNoteState(val saleId: Long? = null, val loading: Boolean = false, val note: String? = null, val error: Boolean = false)
+data class PatioNoteState(val saleId: Long? = null, val loading: Boolean = false, val note: String? = null, val error: Boolean = false,
+    val customer: BackendSaleCustomer? = null)
 
 @HiltViewModel
 class BackendCashierPatioViewModel @Inject constructor(
@@ -71,7 +77,11 @@ class BackendCashierPatioViewModel @Inject constructor(
                 check(note == null || (note.codePointCount(0, note.length) <= 120 && note.none { it.code < 32 || it.code in 127..159 }))
                 val latest = sessions.backend.value
                 check(latest.authorizedSession("OPERATE_CASHIER", true)?.token == session.token && latest.context?.branch?.id == branchId)
-                mutableState.value = PatioNoteState(saleId = sale.id, note = note)
+                val customer = (body["customer"] as? JsonObject)?.let {
+                    BackendSaleCustomer(requireNotNull(it["id"]?.jsonPrimitive?.longOrNull),
+                        requireNotNull(it["full_name"]?.jsonPrimitive?.content))
+                }
+                mutableState.value = PatioNoteState(saleId = sale.id, note = note, customer = customer)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { mutableState.value = PatioNoteState(saleId = sale.id, error = true) }
         }
@@ -427,11 +437,13 @@ fun BackendCashierScreen(
     }
 
     sale?.let { selected ->
+        var customerPicker by remember(selected.id) { mutableStateOf(false) }
+        var customer by remember(selected.id) { mutableStateOf<BackendSaleCustomer?>(null) }
         AlertDialog(
             onDismissRequest = { sale = null; patioViewModel.clear() },
             title = { Text("Cobro de comanda", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(12.dp),
@@ -447,6 +459,20 @@ fun BackendCashierScreen(
                         patio.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                         patio.error -> Text("No se pudo leer la referencia de patio. Vuelve a consultar el pedido.", color = MaterialTheme.colorScheme.error)
                         patio.saleId == selected.id -> Text("Referencia de patio: ${patio.note ?: "Sin referencia"}", style = MaterialTheme.typography.bodyMedium)
+                    }
+
+                    val linked = patio.customer.takeIf { patio.saleId == selected.id }
+                    (linked ?: customer)?.let { Text("Cliente: ${it.name} · #${it.id}") }
+                    if (linked == null && patio.saleId == selected.id && !patio.loading && !patio.error) Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.resetCustomerLookup(); customerPicker = true },
+                            enabled = !state.working && !state.loading && state.pending.isEmpty()
+                        ) {
+                            Text(if (customer == null) "Asignar cliente" else "Cambiar selección")
+                        }
+                        if (customer != null) TextButton(onClick = { customer = null }, enabled = !state.working) { Text("Quitar") }
                     }
 
                     Text("Método de pago:", fontWeight = FontWeight.SemiBold)
@@ -486,7 +512,7 @@ fun BackendCashierScreen(
                     onClick = {
                         sale = null
                         patioViewModel.clear()
-                        viewModel.pay(selected.id, method, amount, reference)
+                        viewModel.pay(selected.id, method, amount, reference, customer?.id)
                     },
                     shape = CircleShape,
                     enabled = !state.working && state.pending.isEmpty() && patio.saleId == selected.id && !patio.loading && !patio.error && (method != "CASH" || (amount.parseMxnCents() ?: 0) >= selected.totalCents) && (method != "TRANSFER" || reference.isNotBlank())
@@ -500,5 +526,15 @@ fun BackendCashierScreen(
                 }
             }
         )
+        if (customerPicker) {
+            SaleCustomerPicker(
+                candidate = state.customerCandidate,
+                working = state.working,
+                customerError = state.customerError,
+                onIdentify = { viewModel.identifyCustomer(selected.id, it) },
+                onConfirm = { customer = it; customerPicker = false },
+                onDismiss = { viewModel.resetCustomerLookup(); customerPicker = false }
+            )
+        }
     }
 }

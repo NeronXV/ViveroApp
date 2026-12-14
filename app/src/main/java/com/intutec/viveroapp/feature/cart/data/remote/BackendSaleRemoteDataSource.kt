@@ -2,6 +2,7 @@ package com.intutec.viveroapp.feature.cart.data.remote
 
 import com.intutec.viveroapp.core.network.BackendApiTransport
 import com.intutec.viveroapp.feature.cart.domain.repository.BackendSaleAttempt
+import com.intutec.viveroapp.feature.cart.domain.repository.BackendSaleCustomer
 import com.intutec.viveroapp.feature.cart.domain.repository.BackendSaleException
 import com.intutec.viveroapp.feature.cart.domain.repository.BackendSaleGateway
 import com.intutec.viveroapp.feature.cart.domain.repository.BackendSaleIdentity
@@ -73,8 +74,19 @@ class BackendSaleRemoteDataSource @Inject constructor(private val transport: Bac
         val result = call(token, attempt.identity, "/api/v1/sales", buildJsonObject {
             put("items", lines(attempt.items)); put("expected_total_cents", attempt.expectedTotalCents)
             attempt.patioNote?.let { put("patio_note", it) }
+            attempt.customerId?.let { put("customer_id", it) }
         }, attempt.key)
         return checked(true) { receipt(result, attempt) }
+    }
+    override suspend fun identifyCustomer(token: String, identity: BackendSaleIdentity, code: String, saleId: Long?): BackendSaleCustomer = checked(false) {
+        require(saleId == null || saleId in 1..MAX_BACKEND_ID)
+        val path = if (saleId == null) "/api/v1/customers/identify" else "/api/v1/cashier/sales/$saleId/identify-customer"
+        val result = call(token, identity, path, buildJsonObject { put("code", code) })
+        exact(result, "schema_version", "customer")
+        check(number(result, "schema_version") == 1L)
+        val customer = result["customer"] as JsonObject
+        exact(customer, "id", "full_name")
+        BackendSaleCustomer(number(customer, "id", 1, MAX_BACKEND_ID), text(customer, "full_name"))
     }
     override suspend fun recover(token: String, attempt: BackendSaleAttempt): BackendSaleReceipt =
         checked(false) { receipt(call(token, attempt.identity, "/api/v1/sales/recover", buildJsonObject {}, attempt.key), attempt) }

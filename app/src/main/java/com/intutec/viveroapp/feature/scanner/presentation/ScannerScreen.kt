@@ -165,6 +165,7 @@ private fun ScannerScreen(
 internal fun CameraPermissionGate(
     modifier: Modifier,
     onManualEntry: () -> Unit,
+    scanTitle: String = "Escanea productos al instante",
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -201,7 +202,7 @@ internal fun CameraPermissionGate(
                 Icon(Icons.Outlined.QrCodeScanner, null, Modifier.padding(20.dp).size(42.dp), tint = MaterialTheme.colorScheme.primary)
             }
             Spacer(Modifier.height(20.dp))
-            Text("Escanea productos al instante", style = MaterialTheme.typography.headlineSmall, color = Color.White, fontWeight = FontWeight.Bold)
+            Text(scanTitle, style = MaterialTheme.typography.headlineSmall, color = Color.White, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
             Text(
                 "Usamos la cámara únicamente para reconocer códigos QR y de barras. No guardamos fotografías ni video.",

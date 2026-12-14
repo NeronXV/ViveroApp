@@ -15,6 +15,7 @@ data class BackendSaleAttemptEntity(
     @ColumnInfo("server_status") val serverStatus: String? = null,
     @ColumnInfo("last_error") val lastError: String? = null,
     @ColumnInfo("patio_note") val patioNote: String? = null,
+    @ColumnInfo("customer_id") val customerId: Long? = null,
 )
 
 @Entity(tableName = "backend_sale_attempt_items", primaryKeys = ["attempt_id", "product_id"], foreignKeys = [
